@@ -1,3 +1,7 @@
 __pycache__/
 *.pyc
 .idea/
+hands/
+dist/
+_hands_backup/
+*.spec

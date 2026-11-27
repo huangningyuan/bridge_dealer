@@ -1,7 +1,17 @@
+import json
+import sys
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, filedialog
 from itertools import combinations
 from math import comb
+from pathlib import Path
+
+if getattr(sys, 'frozen', False):
+    _APP_DIR = Path(sys.executable).parent
+else:
+    _APP_DIR = Path(__file__).parent
+HANDS_DIR = _APP_DIR / "hands"
+DEFAULT_SAVE = HANDS_DIR / "default.json"
 
 SUITS = ['♠', '♥', '♦', '♣']
 SUIT_COLORS = ['#000000', '#cc0000', '#cc0000', '#000000']
@@ -28,6 +38,24 @@ def rank_of(cid):
 
 def is_ace(cid):
     return rank_of(cid) == ACE_RANK
+
+
+SUIT_CHARS = ['s', 'h', 'd', 'c']
+RANK_CHARS = ['A', 'K', 'Q', 'J', 'T', '9', '8', '7', '6', '5', '4', '3', '2']
+_RANK_CHAR_TO_IDX = {c: i for i, c in enumerate(RANK_CHARS)}
+_SUIT_CHAR_TO_IDX = {c: i for i, c in enumerate(SUIT_CHARS)}
+
+
+def card_text(cid):
+    return SUIT_CHARS[suit_of(cid)] + RANK_CHARS[rank_of(cid)]
+
+
+def card_from_text(txt):
+    if len(txt) != 2:
+        raise ValueError(f"无效牌张: {txt}")
+    s = _SUIT_CHAR_TO_IDX[txt[0].lower()]
+    r = _RANK_CHAR_TO_IDX[txt[1].upper()]
+    return card_id(s, r)
 
 
 def is_ten(cid):
@@ -127,7 +155,7 @@ def compute_masked_weights(results, groups):
     return mask_w, total_B, mask_samples
 
 
-def compute_atomic_table(mask_w, total_B, group_rates, else_rate, n_groups):
+def compute_atomic_table(mask_w, total_B, else_rate, n_groups):
     atoms = []
     for mask in range(1 << n_groups):
         w = mask_w.get(mask, 0)
@@ -137,13 +165,9 @@ def compute_atomic_table(mask_w, total_B, group_rates, else_rate, n_groups):
         if hc == 0:
             rate, rule = else_rate, "else"
         elif hc == 1:
-            rate, rule = group_rates[hit[0]], f"自动=G{hit[0]+1}"
+            rate, rule = 100.0, f"自动=G{hit[0]+1}(默认100)"
         else:
-            hit_rates = [group_rates[i] for i in hit]
-            if any(r == 100.0 for r in hit_rates):
-                rate, rule = 100.0, "自动✓(含100%)"
-            else:
-                rate, rule = None, "手动★"
+            rate, rule = None, "手动★"
         atoms.append({'mask': mask, 'hit': hit, 'prob': prob, 'rate': rate, 'rule': rule, 'weight': w})
     return atoms
 
@@ -168,12 +192,24 @@ class BridgeApp:
         self.n_groups_ui = 0
         self.group_hcp_labels = []
         self.hcp_lbls = []
+        self._dirty = False
+        self._auto_save_job = None
 
         self._build_excluded()
         self._build_constraints()
         self._build_groups()
         self._build_actions()
         self._build_results()
+
+        HANDS_DIR.mkdir(exist_ok=True)
+        if DEFAULT_SAVE.exists():
+            try:
+                with open(DEFAULT_SAVE, 'r', encoding='utf-8') as f:
+                    self._restore_inputs(json.load(f))
+            except Exception:
+                pass
+        self._bind_auto_save()
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
     # ── Step 1: 排除牌 ──
     def _build_excluded(self):
@@ -208,6 +244,7 @@ class BridgeApp:
             self.excl_buttons[cid].config(relief='sunken', bg='#bbb')
         self.excl_count_lbl.config(text=f"已选: {len(self.excluded)} / 13")
         self._refresh_group_buttons()
+        self._mark_dirty()
 
     def _clear_excl(self):
         for cid in list(self.excluded):
@@ -232,7 +269,7 @@ class BridgeApp:
         ttk.Label(f, text="HCP:").grid(row=0, column=14, padx=2)
         self.hcp_entry = ttk.Entry(f, width=5)
         self.hcp_entry.grid(row=0, column=15, padx=2)
-        self.hcp_entry.bind('<KeyRelease>', lambda ev: self._update_group_hcp_labels())
+        self.hcp_entry.bind('<KeyRelease>', lambda ev: self._check_target_rollback())
 
         ttk.Label(f, text="A 数:").grid(row=1, column=0, padx=2, sticky='w')
         self.ace_entry = ttk.Entry(f, width=4)
@@ -240,6 +277,7 @@ class BridgeApp:
         self.ace_unlimited = tk.BooleanVar(value=True)
         ttk.Checkbutton(f, text="不限", variable=self.ace_unlimited,
                         command=self._ace_toggle).grid(row=1, column=2, padx=2)
+        self.ace_entry.bind('<KeyRelease>', lambda ev: self._check_target_rollback())
         self._ace_toggle()
 
     def _update_shape_sum(self):
@@ -252,24 +290,56 @@ class BridgeApp:
 
     def _ace_toggle(self):
         self.ace_entry.config(state=('disabled' if self.ace_unlimited.get() else 'normal'))
+        self._mark_dirty()
+        self._check_target_rollback()
+
+    def _check_target_rollback(self):
+        try:
+            target = int(self.hcp_entry.get()) if self.hcp_entry.get().strip() else None
+        except ValueError:
+            target = None
+        ace_target = None
+        if not self.ace_unlimited.get():
+            try:
+                ace_target = int(self.ace_entry.get())
+            except ValueError:
+                pass
+        rolled = []
+        for i, gw in enumerate(self.group_widgets):
+            must_hcp = 0
+            must_ace = 0
+            for s in range(4):
+                for r in range(len(gw['suit_vars'][s])):
+                    if gw['suit_vars'][s][r]['var'].get():
+                        c = gw['suit_vars'][s][r]['cid']
+                        must_hcp += hcp_of(c)
+                        if is_ace(c):
+                            must_ace += 1
+            over_hcp = target is not None and must_hcp > target
+            over_ace = ace_target is not None and must_ace > ace_target
+            if over_hcp or over_ace:
+                reasons = []
+                if over_hcp:
+                    reasons.append(f"HCP={must_hcp}>{target}")
+                if over_ace:
+                    reasons.append(f"A={must_ace}>{ace_target}")
+                for s in range(4):
+                    for r in range(len(gw['suit_vars'][s])):
+                        gw['suit_vars'][s][r]['var'].set(False)
+                        gw['suit_vars'][s][r]['btn'].config(relief='raised', bd=2,
+                                                            bg='SystemButtonFace',
+                                                            fg=SUIT_COLORS[s], activebackground='#e0e0e0')
+                rolled.append(f"G{i+1}({','.join(reasons)})")
+        if rolled:
+            messagebox.showwarning("已自动回退", "以下关心组已选大牌超限，已自动取消:\n" + '\n'.join(rolled))
+        self._update_group_hcp_labels()
 
     HONOR_LABELS = ['A', 'K', 'Q', 'J', '10']
     HONOR_RANKS_UI = [0, 1, 2, 3, 4]
 
     def _build_groups(self):
-        self.groups_frame = ttk.LabelFrame(self.root, text=" Step 3: 关心大牌组 (每组: 必须包含的大牌 + 成功率) ", padding=5)
+        self.groups_frame = ttk.LabelFrame(self.root, text=" Step 3: 关心大牌组 (每组: 必须包含的大牌 + 不能同时有的大牌) ", padding=5)
         self.groups_frame.grid(row=2, column=0, columnspan=6, sticky='we', padx=8, pady=4)
-
-        suit_headers_frame = ttk.Frame(self.groups_frame)
-        suit_headers_frame.grid(row=0, column=0, sticky='w', pady=(0, 2))
-        ttk.Label(suit_headers_frame, text=" ", width=4).pack(side='left')
-        for s in range(4):
-            ttk.Label(suit_headers_frame, text=SUITS[s], foreground=SUIT_COLORS[s],
-                      font=("", 10, "bold")).pack(side='left', padx=(6, 2))
-            for lbl in self.HONOR_LABELS:
-                ttk.Label(suit_headers_frame, text=lbl, width=2,
-                          foreground=SUIT_COLORS[s]).pack(side='left')
-        ttk.Label(suit_headers_frame, text="成功率(%)", font=("", 10, "bold")).pack(side='left', padx=(10, 0))
 
         for _ in range(1):
             self._add_group()
@@ -294,56 +364,138 @@ class BridgeApp:
         self.n_groups_ui += 1
         group_frame = ttk.Frame(self.groups_frame)
         group_frame.grid(row=self.n_groups_ui * 2 - 1, column=0, sticky='w', pady=(2, 0))
+        group_frame.columnconfigure(2, weight=1)
 
-        must_row = ttk.Frame(group_frame)
-        must_row.pack(side='top', anchor='w')
-        ttk.Label(must_row, text=f"G{self.n_groups_ui}", width=3).pack(side='left')
-        ttk.Label(must_row, text="必须有:", foreground='#15803d', font=("", 9, "bold")).pack(side='left', padx=(0, 2))
-        suit_vars = self._build_honor_row(must_row, self._toggle_honor_btn, '#3b82f6')
+        ttk.Label(group_frame, text=f"G{self.n_groups_ui}", width=3).grid(row=0, column=0, sticky='w')
+        ttk.Label(group_frame, text="必须有:", foreground='#15803d', font=("", 9, "bold")).grid(row=0, column=1, sticky='w', padx=(0, 2))
+
+        suit_frame = ttk.Frame(group_frame)
+        suit_frame.grid(row=0, column=2, sticky='w')
+        suit_vars = self._build_honor_row(suit_frame, self._toggle_honor_btn, '#3b82f6', self.n_groups_ui - 1)
         self.hcp_lbls.append(None)
-        self.group_hcp_labels.append(ttk.Label(must_row, text="", width=12, foreground='#555', font=("", 9)))
-        self.group_hcp_labels[-1].pack(side='left', padx=(6, 4))
-        ttk.Label(must_row, text="成功率(%):").pack(side='left', padx=(2, 2))
-        rate_var = tk.StringVar(value="0")
-        ttk.Entry(must_row, width=6, textvariable=rate_var).pack(side='left')
-        ttk.Button(must_row, text="👁 样例", width=6,
-                   command=lambda idx=self.n_groups_ui - 1: self._show_group_samples(idx)).pack(side='left', padx=(6, 0))
 
-        avoid_row = ttk.Frame(group_frame)
-        avoid_row.pack(side='top', anchor='w', pady=(1, 0))
-        ttk.Label(avoid_row, text="  ", width=3).pack(side='left')
-        ttk.Label(avoid_row, text="且不能同时有:", foreground='#b91c1c', font=("", 9, "bold")).pack(side='left', padx=(0, 2))
-        avoid_vars = self._build_honor_row(avoid_row, self._toggle_avoid_btn, '#ef4444')
+        self.group_hcp_labels.append(ttk.Label(group_frame, text="", width=22, foreground='#555', font=("", 9)))
+        self.group_hcp_labels[-1].grid(row=0, column=3, sticky='w', padx=(6, 4))
 
-        self.group_widgets.append({'suit_vars': suit_vars, 'avoid_vars': avoid_vars, 'rate_var': rate_var})
+        ttk.Button(group_frame, text="👁 样例", width=6,
+                   command=lambda idx=self.n_groups_ui - 1: self._show_group_samples(idx)).grid(row=0, column=4, sticky='w', padx=(4, 0))
+
+        del_btn = tk.Button(group_frame, text="✕", width=2, relief='flat', bd=1,
+                            fg='#b91c1c', font=("", 9, "bold"),
+                            command=lambda idx=self.n_groups_ui - 1: self._remove_group(idx))
+        del_btn.grid(row=0, column=5, sticky='w', padx=(8, 0))
+
+        ttk.Label(group_frame, text="", width=3).grid(row=1, column=0, sticky='w')
+        ttk.Label(group_frame, text="且不能同时有:", foreground='#b91c1c', font=("", 9, "bold")).grid(row=1, column=1, sticky='w', padx=(0, 2), pady=(1, 0))
+
+        avoid_suit_frame = ttk.Frame(group_frame)
+        avoid_suit_frame.grid(row=1, column=2, sticky='w', pady=(1, 0))
+        avoid_vars = self._build_honor_row(avoid_suit_frame, self._toggle_avoid_btn, '#ef4444', self.n_groups_ui - 1, show_suit_label=False)
+
+        self.group_widgets.append({'frame': group_frame, 'suit_vars': suit_vars, 'avoid_vars': avoid_vars})
         self._refresh_group_buttons()
         self._update_group_hcp_labels()
+        self._mark_dirty()
 
-    def _build_honor_row(self, parent, toggle_fn, active_color):
+    def _remove_group(self, idx):
+        if self.n_groups_ui <= 1:
+            messagebox.showinfo("提示", "至少保留一组")
+            return
+        gw = self.group_widgets.pop(idx)
+        gw['frame'].destroy()
+        self.group_hcp_labels.pop(idx)
+        self.hcp_lbls.pop(idx)
+        self.n_groups_ui -= 1
+        self._renumber_groups()
+        self._mark_dirty()
+
+    def _renumber_groups(self):
+        for i, gw in enumerate(self.group_widgets):
+            gw['frame'].grid(row=i * 2 + 1, column=0, sticky='w', pady=(2, 0))
+            for w in gw['frame'].winfo_children():
+                if isinstance(w, ttk.Frame):
+                    for c in w.winfo_children():
+                        if isinstance(c, ttk.Label):
+                            txt = c.cget('text')
+                            if txt.startswith('G'):
+                                c.config(text=f"G{i+1}")
+                        elif isinstance(c, tk.Button):
+                            try:
+                                t = c.cget('text')
+                            except Exception:
+                                continue
+                            if t == "👁 样例":
+                                c.config(command=lambda idx=i: self._show_group_samples(idx))
+                            elif t == "✕":
+                                c.config(command=lambda idx=i: self._remove_group(idx))
+
+    def _build_honor_row(self, parent, toggle_fn, active_color, group_idx, show_suit_label=True):
         suit_vars = []
         for s in range(4):
+            suit_col = ttk.Frame(parent)
+            suit_col.pack(side='left', padx=(3 if s > 0 else 0, 0))
+            if show_suit_label:
+                ttk.Label(suit_col, text=SUITS[s], foreground=SUIT_COLORS[s],
+                          font=("", 11, "bold")).pack()
+            rank_row = ttk.Frame(suit_col)
+            rank_row.pack()
             rank_btns = []
             for ri in self.HONOR_RANKS_UI:
                 v = tk.BooleanVar(value=False)
                 lbl = self.HONOR_LABELS[ri]
                 cid = card_id(s, ri)
                 is_excl = cid in self.excluded
-                btn = tk.Button(parent, text=lbl, width=2, height=1,
+                btn = tk.Button(rank_row, text=lbl, width=2, height=1,
                                 font=("", 11, "bold"),
                                 fg='#999' if is_excl else SUIT_COLORS[s],
                                 relief='raised', bd=2,
                                 state='disabled' if is_excl else 'normal',
-                                command=lambda sv=suit_vars, si=s, rii=ri, tc=active_color: toggle_fn(sv, si, rii, tc))
-                btn.pack(side='left', padx=(3 if ri == 0 else 1, 0))
+                                command=lambda sv=suit_vars, si=s, rii=ri, tc=active_color, gi=group_idx: toggle_fn(sv, si, rii, tc, gi))
+                btn.pack(side='left')
                 rank_btns.append({'var': v, 'btn': btn, 'rank': ri, 'cid': cid})
             suit_vars.append(rank_btns)
         return suit_vars
 
-    def _toggle_honor_btn(self, suit_vars, si, ri, active_color='#3b82f6'):
+    def _toggle_honor_btn(self, suit_vars, si, ri, active_color='#3b82f6', group_idx=-1):
         entry = suit_vars[si][ri]
         if entry['cid'] in self.excluded:
             return
         new_val = not entry['var'].get()
+        if new_val and group_idx >= 0:
+            gw = self.group_widgets[group_idx]
+            avoid_entry = gw['avoid_vars'][si][ri]
+            if avoid_entry['var'].get():
+                avoid_entry['var'].set(False)
+                avoid_entry['btn'].config(relief='raised', bd=2, bg='SystemButtonFace',
+                                          fg=SUIT_COLORS[si], activebackground='#e0e0e0')
+
+            try:
+                target = int(self.hcp_entry.get()) if self.hcp_entry.get().strip() else None
+            except ValueError:
+                target = None
+            ace_target = None
+            if not self.ace_unlimited.get():
+                try:
+                    ace_target = int(self.ace_entry.get())
+                except ValueError:
+                    pass
+            must_hcp = 0
+            must_ace = 0
+            for s in range(4):
+                for r in range(len(gw['suit_vars'][s])):
+                    if gw['suit_vars'][s][r]['var'].get():
+                        c = gw['suit_vars'][s][r]['cid']
+                        must_hcp += hcp_of(c)
+                        if is_ace(c):
+                            must_ace += 1
+            new_hcp = must_hcp + hcp_of(entry['cid'])
+            new_ace = must_ace + (1 if is_ace(entry['cid']) else 0)
+            if target is not None and new_hcp > target:
+                messagebox.showwarning("超限", f"该组已选 HCP={must_hcp}，加上这张后 HCP={new_hcp}，超过目标 {target}")
+                return
+            if ace_target is not None and new_ace > ace_target:
+                messagebox.showwarning("超限", f"该组已选 A={must_ace}，加上这张后 A={new_ace}，超过目标 {ace_target}")
+                return
         entry['var'].set(new_val)
         btn = entry['btn']
         if new_val:
@@ -352,12 +504,20 @@ class BridgeApp:
             btn.config(relief='raised', bd=2, bg='SystemButtonFace',
                        fg=SUIT_COLORS[si], activebackground='#e0e0e0')
         self._update_group_hcp_labels()
+        self._mark_dirty()
 
-    def _toggle_avoid_btn(self, suit_vars, si, ri, active_color='#ef4444'):
+    def _toggle_avoid_btn(self, suit_vars, si, ri, active_color='#ef4444', group_idx=-1):
         entry = suit_vars[si][ri]
         if entry['cid'] in self.excluded:
             return
         new_val = not entry['var'].get()
+        if new_val and group_idx >= 0:
+            gw = self.group_widgets[group_idx]
+            must_entry = gw['suit_vars'][si][ri]
+            if must_entry['var'].get():
+                must_entry['var'].set(False)
+                must_entry['btn'].config(relief='raised', bd=2, bg='SystemButtonFace',
+                                         fg=SUIT_COLORS[si], activebackground='#e0e0e0')
         entry['var'].set(new_val)
         btn = entry['btn']
         if new_val:
@@ -365,10 +525,12 @@ class BridgeApp:
         else:
             btn.config(relief='raised', bd=2, bg='SystemButtonFace',
                        fg=SUIT_COLORS[si], activebackground='#e0e0e0')
+        self._update_group_hcp_labels()
+        self._mark_dirty()
 
     def _refresh_group_buttons(self):
         for gw in self.group_widgets:
-            for row in (gw['suit_vars'], gw['avoid_vars']):
+            for row, active_color in ((gw['suit_vars'], '#3b82f6'), (gw['avoid_vars'], '#ef4444')):
                 for si in range(4):
                     for ri in range(len(row[si])):
                         entry = row[si][ri]
@@ -379,6 +541,9 @@ class BridgeApp:
                                 entry['var'].set(False)
                             btn.config(state='disabled', relief='flat',
                                        bg='#e0e0e0', fg='#aaaaaa', bd=1)
+                        elif entry['var'].get():
+                            btn.config(state='normal', relief='sunken', bd=2,
+                                       bg=active_color, fg='white')
                         else:
                             btn.config(state='normal', relief='raised',
                                        bg='SystemButtonFace', fg=SUIT_COLORS[si], bd=2)
@@ -389,23 +554,79 @@ class BridgeApp:
             target = int(self.hcp_entry.get()) if self.hcp_entry.get().strip() else None
         except ValueError:
             target = None
+        ace_target = None
+        if not self.ace_unlimited.get():
+            try:
+                ace_target = int(self.ace_entry.get())
+            except ValueError:
+                pass
+        shape_valid = True
+        try:
+            shape = [int(e.get()) for e in self.shape_entries]
+            shape_sum = sum(shape)
+            shape_valid = (shape_sum == 13 and all(s >= 0 for s in shape))
+        except ValueError:
+            shape_valid = False
+            shape = None
+
         for i, gw in enumerate(self.group_widgets):
             if i >= len(self.group_hcp_labels):
                 break
             must_hcp = 0
+            must_ace = 0
+            must_cards = set()
+            suit_counts = [0] * 4
             for si in range(4):
                 for ri in range(len(gw['suit_vars'][si])):
                     if gw['suit_vars'][si][ri]['var'].get():
-                        must_hcp += hcp_of(gw['suit_vars'][si][ri]['cid'])
+                        cid = gw['suit_vars'][si][ri]['cid']
+                        must_cards.add(cid)
+                        must_hcp += hcp_of(cid)
+                        suit_counts[si] += 1
+                        if is_ace(cid):
+                            must_ace += 1
+            avoid_cards = set()
+            for si in range(4):
+                for ri in range(len(gw['avoid_vars'][si])):
+                    if gw['avoid_vars'][si][ri]['var'].get():
+                        avoid_cards.add(gw['avoid_vars'][si][ri]['cid'])
+
+            avail_pool = []
+            avail_hcp = 0
+            avail_ace = 0
+            for s in range(4):
+                for r in HONOR_RANKS:
+                    cid = card_id(s, r)
+                    if cid in self.excluded or cid in must_cards or cid in avoid_cards:
+                        continue
+                    avail_pool.append(cid)
+                    avail_hcp += hcp_of(cid)
+                    if is_ace(cid):
+                        avail_ace += 1
+
+            suit_errs = []
+            if shape_valid:
+                for s in range(4):
+                    if suit_counts[s] > shape[s]:
+                        suit_errs.append(f"{SUITS[s]}需≤{shape[s]}")
+
             lbl = self.group_hcp_labels[i]
-            if target is None:
-                lbl.config(text=f"已选大牌点={must_hcp}")
-            elif must_hcp > target:
-                lbl.config(text=f"已选大牌点={must_hcp} > {target} 超限!", foreground='#b91c1c')
-            elif must_hcp == target:
-                lbl.config(text=f"已选大牌点={must_hcp} = {target}", foreground='#15803d')
-            else:
-                lbl.config(text=f"已选大牌点={must_hcp} / {target}", foreground='#555')
+            parts = [f"已选HCP={must_hcp}"]
+            if target is not None:
+                diff = target - must_hcp
+                parts.append(f"可选HCP≤{diff}")
+            if ace_target is not None:
+                parts.append(f"已选A={must_ace} 可选A={avail_ace}")
+            color = '#555'
+            if target is not None and must_hcp > target:
+                color = '#b91c1c'
+                parts.append("HCP超限!")
+            elif suit_errs:
+                color = '#b91c1c'
+                parts.append("花色超限:" + ','.join(suit_errs))
+            elif target is not None and must_hcp == target:
+                color = '#15803d'
+            lbl.config(text=' '.join(parts), foreground=color)
 
     def _validate_and_enumerate(self):
         if len(self.excluded) != 13:
@@ -554,7 +775,208 @@ class BridgeApp:
     def _build_actions(self):
         f = ttk.Frame(self.root)
         f.grid(row=3, column=0, columnspan=6, pady=6)
-        ttk.Button(f, text="▶ 计算总成功率", command=self._do_calc).pack()
+        ttk.Button(f, text="💾 保存输入", command=self._save_inputs).pack(side='left', padx=4)
+        ttk.Button(f, text="📂 加载输入", command=self._load_inputs).pack(side='left', padx=4)
+        ttk.Separator(f, orient='vertical').pack(side='left', fill='y', padx=8)
+        ttk.Button(f, text="🔀 预览交叉分组", command=self._preview_cross).pack(side='left', padx=4)
+        ttk.Button(f, text="▶ 计算总成功率", command=self._do_calc).pack(side='left', padx=4)
+
+    def _collect_inputs(self):
+        groups_data = []
+        for gw in self.group_widgets:
+            must = []
+            avoid = []
+            for si in range(4):
+                for ri in range(len(gw['suit_vars'][si])):
+                    if gw['suit_vars'][si][ri]['var'].get():
+                        must.append(card_text(gw['suit_vars'][si][ri]['cid']))
+                for ri in range(len(gw['avoid_vars'][si])):
+                    if gw['avoid_vars'][si][ri]['var'].get():
+                        avoid.append(card_text(gw['avoid_vars'][si][ri]['cid']))
+            groups_data.append({
+                'must': sorted(must),
+                'avoid': sorted(avoid),
+            })
+        atomic_rates = {}
+        if self.atomic_entries:
+            for ae in self.atomic_entries:
+                txt = ae['entry'].get().strip()
+                if txt:
+                    atomic_rates[ae['mask']] = txt
+        return {
+            'excluded': sorted(card_text(c) for c in self.excluded),
+            'shape': [e.get() for e in self.shape_entries],
+            'hcp': self.hcp_entry.get(),
+            'ace_unlimited': self.ace_unlimited.get(),
+            'ace': self.ace_entry.get(),
+            'groups': groups_data,
+            'else_rate': self.else_rate_entry.get(),
+            'atomic_rates': atomic_rates,
+        }
+
+    @staticmethod
+    def _parse_cid(v):
+        if isinstance(v, int):
+            return v
+        if isinstance(v, str):
+            return card_from_text(v)
+        raise ValueError(f"无效牌张: {v!r}")
+
+    def _restore_inputs(self, data):
+        self._clear_all()
+        self._pending_atomic_rates = data.get('atomic_rates', {})
+
+        for v in data.get('excluded', []):
+            try:
+                cid = self._parse_cid(v)
+            except Exception:
+                continue
+            if cid not in self.excluded:
+                self._toggle_excl(cid)
+
+        shape = data.get('shape', ['', '', '', ''])
+        for i, v in enumerate(shape):
+            if i < len(self.shape_entries):
+                self.shape_entries[i].delete(0, 'end')
+                self.shape_entries[i].insert(0, str(v))
+
+        self.hcp_entry.delete(0, 'end')
+        self.hcp_entry.insert(0, str(data.get('hcp', '')))
+
+        self.ace_unlimited.set(data.get('ace_unlimited', True))
+        self._ace_toggle()
+        self.ace_entry.delete(0, 'end')
+        self.ace_entry.insert(0, str(data.get('ace', '')))
+
+        for _ in range(len(data.get('groups', [])) - 1):
+            self._add_group()
+
+        for i, gd in enumerate(data.get('groups', [])):
+            if i >= len(self.group_widgets):
+                break
+            gw = self.group_widgets[i]
+            must_cids = set()
+            for v in gd.get('must', []):
+                try:
+                    cid = self._parse_cid(v)
+                except Exception:
+                    continue
+                si = suit_of(cid)
+                ri = rank_of(cid)
+                if si < 4 and ri < len(gw['suit_vars'][si]):
+                    gw['suit_vars'][si][ri]['var'].set(True)
+                    gw['suit_vars'][si][ri]['btn'].config(
+                        relief='sunken', bd=2, bg='#3b82f6', fg='white', activebackground='#2563eb')
+                    must_cids.add(cid)
+            for v in gd.get('avoid', []):
+                try:
+                    cid = self._parse_cid(v)
+                except Exception:
+                    continue
+                if cid in must_cids:
+                    continue
+                si = suit_of(cid)
+                ri = rank_of(cid)
+                if si < 4 and ri < len(gw['avoid_vars'][si]):
+                    gw['avoid_vars'][si][ri]['var'].set(True)
+                    gw['avoid_vars'][si][ri]['btn'].config(
+                        relief='sunken', bd=2, bg='#ef4444', fg='white', activebackground='#dc2626')
+
+        self.else_rate_entry.delete(0, 'end')
+        self.else_rate_entry.insert(0, str(data.get('else_rate', '0')))
+
+        self._refresh_group_buttons()
+        self._update_shape_sum()
+        self._check_target_rollback()
+        self._dirty = False
+
+    def _clear_all(self):
+        for cid in list(self.excluded):
+            self._toggle_excl(cid)
+        for e in self.shape_entries:
+            e.delete(0, 'end')
+        self.hcp_entry.delete(0, 'end')
+        self.ace_entry.delete(0, 'end')
+        self.ace_unlimited.set(True)
+        self._ace_toggle()
+        while self.n_groups_ui > 1:
+            last = self.group_widgets.pop()
+            last['frame'].destroy()
+            self.group_hcp_labels.pop()
+            self.hcp_lbls.pop()
+            self.n_groups_ui -= 1
+        for gw in self.group_widgets:
+            for si in range(4):
+                for ri in range(len(gw['suit_vars'][si])):
+                    gw['suit_vars'][si][ri]['var'].set(False)
+                    gw['suit_vars'][si][ri]['btn'].config(
+                        relief='raised', bd=2, bg='SystemButtonFace',
+                        fg=SUIT_COLORS[si], activebackground='#e0e0e0')
+                for ri in range(len(gw['avoid_vars'][si])):
+                    gw['avoid_vars'][si][ri]['var'].set(False)
+                    gw['avoid_vars'][si][ri]['btn'].config(
+                        relief='raised', bd=2, bg='SystemButtonFace',
+                        fg=SUIT_COLORS[si], activebackground='#e0e0e0')
+        self.else_rate_entry.delete(0, 'end')
+        self.else_rate_entry.insert(0, '0')
+        self._refresh_group_buttons()
+
+    def _bind_auto_save(self):
+        for e in self.shape_entries:
+            e.bind('<KeyRelease>', lambda ev: self._mark_dirty())
+        self.hcp_entry.bind('<KeyRelease>', lambda ev: self._mark_dirty())
+        self.ace_entry.bind('<KeyRelease>', lambda ev: self._mark_dirty())
+        self.else_rate_entry.bind('<KeyRelease>', lambda ev: self._mark_dirty())
+
+    def _mark_dirty(self):
+        self._dirty = True
+        if self._auto_save_job:
+            self.root.after_cancel(self._auto_save_job)
+        self._auto_save_job = self.root.after(600, self._auto_save)
+
+    def _auto_save(self):
+        self._auto_save_job = None
+        if not self._dirty:
+            return
+        try:
+            HANDS_DIR.mkdir(exist_ok=True)
+            with open(DEFAULT_SAVE, 'w', encoding='utf-8') as f:
+                json.dump(self._collect_inputs(), f, ensure_ascii=False, indent=2)
+            self._dirty = False
+        except Exception:
+            pass
+
+    def _on_close(self):
+        self._auto_save()
+        self.root.destroy()
+
+    def _save_inputs(self):
+        data = self._collect_inputs()
+        path = filedialog.asksaveasfilename(
+            title="保存输入", defaultextension=".json",
+            filetypes=[("JSON 文件", "*.json"), ("所有文件", "*.*")])
+        if not path:
+            return
+        try:
+            with open(path, 'w', encoding='utf-8') as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+            messagebox.showinfo("成功", f"已保存到\n{path}")
+        except Exception as ex:
+            messagebox.showerror("保存失败", str(ex))
+
+    def _load_inputs(self):
+        path = filedialog.askopenfilename(
+            title="加载输入",
+            filetypes=[("JSON 文件", "*.json"), ("所有文件", "*.*")])
+        if not path:
+            return
+        try:
+            with open(path, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            self._restore_inputs(data)
+            messagebox.showinfo("成功", f"已加载\n{path}")
+        except Exception as ex:
+            messagebox.showerror("加载失败", str(ex))
 
     def _build_results(self):
         outer = ttk.LabelFrame(self.root, text=" 结果 ", padding=2)
@@ -582,53 +1004,58 @@ class BridgeApp:
 
     # ── 收集关心组 ──
     def _collect_groups(self):
+        try:
+            shape = [int(e.get()) for e in self.shape_entries]
+        except ValueError:
+            messagebox.showerror("错误", "牌型输入无效")
+            return None
         groups = []
-        rates = []
-        for gw in self.group_widgets:
+        for gi, gw in enumerate(self.group_widgets):
             must_have = set()
+            suit_counts = [0] * 4
             for s in range(4):
                 for ri in self.HONOR_RANKS_UI:
                     if gw['suit_vars'][s][ri]['var'].get():
-                        must_have.add(card_id(s, ri))
+                        cid = card_id(s, ri)
+                        must_have.add(cid)
+                        suit_counts[s] += 1
             avoid = set()
             for s in range(4):
                 for ri in self.HONOR_RANKS_UI:
                     if gw['avoid_vars'][s][ri]['var'].get():
                         avoid.add(card_id(s, ri))
             if must_have & avoid:
-                messagebox.showerror("错误", "同一组里「必须有」和「不能同时有」有重复的大牌")
+                messagebox.showerror("错误", f"G{gi+1} 同一组里「必须有」和「不能同时有」有重复的大牌")
                 return None
-            try:
-                r = float(gw['rate_var'].get().strip())
-            except ValueError:
-                messagebox.showerror("错误", f"G{len(groups)+1} 成功率不是有效数字")
+            bad = []
+            for s in range(4):
+                if suit_counts[s] > shape[s]:
+                    bad.append(f"{SUITS[s]}选了{suit_counts[s]}张但牌型只有{shape[s]}张")
+            if bad:
+                messagebox.showerror("错误", f"G{gi+1} 不合法: " + "; ".join(bad))
                 return None
             groups.append({'must_have': frozenset(must_have), 'avoid': frozenset(avoid)})
-            rates.append(r)
-        return groups, rates
+        return groups
 
     # ── 主计算 ──
-    def _do_calc(self):
+    def _validate_all(self):
         if len(self.excluded) != 13:
             messagebox.showerror("错误", "请先选择正好 13 张排除牌")
-            return
-
+            return None
         try:
             shape = [int(e.get()) for e in self.shape_entries]
             if sum(shape) != 13 or any(s < 0 or s > 13 for s in shape):
                 raise ValueError
         except ValueError:
             messagebox.showerror("错误", "牌型输入无效 (四张之和=13)")
-            return
-
+            return None
         try:
             hcp = int(self.hcp_entry.get())
             if hcp < 0:
                 raise ValueError
         except ValueError:
             messagebox.showerror("错误", "HCP 必须是非负整数")
-            return
-
+            return None
         if self.ace_unlimited.get():
             ace_min, ace_max = 0, 4
         else:
@@ -639,34 +1066,70 @@ class BridgeApp:
                 ace_min = ace_max = av
             except ValueError:
                 messagebox.showerror("错误", "A 数必须是 0-4 的整数")
-                return
-
+                return None
         try:
             else_r = float(self.else_rate_entry.get())
         except ValueError:
             messagebox.showerror("错误", "else 成功率不是有效数字")
-            return
-
+            return None
         collected = self._collect_groups()
         if collected is None:
-            return
-        groups, group_rates = collected
+            return None
+        groups = collected
+        return shape, hcp, ace_min, ace_max, else_r, groups
 
-        remaining = 52 - len(self.excluded)
-
+    def _run_enumeration(self, shape, hcp, ace_min, ace_max, groups, else_r):
         results = enumerate_all(self.excluded, shape, hcp, ace_min, ace_max)
         total_B = sum(w for _, w in results)
-
         mask_w, total_B, mask_samples = compute_masked_weights(results, groups)
-        atoms = compute_atomic_table(mask_w, total_B, group_rates, else_r, len(groups))
+        atoms = compute_atomic_table(mask_w, total_B, else_r, len(groups))
+        return total_B, mask_samples, atoms
 
+    def _preview_cross(self):
+        v = self._validate_all()
+        if v is None:
+            return
+        shape, hcp, ace_min, ace_max, else_r, groups = v
+        total_B, mask_samples, atoms = self._run_enumeration(shape, hcp, ace_min, ace_max, groups, else_r)
+        self._apply_edited_rates_to(atoms)
         self.atoms = atoms
         self.mask_samples = mask_samples
         self.groups = groups
-        self._render_results(remaining, total_B, atoms, len(groups))
+        self._render_results(total_B, atoms, len(groups), show_final=False)
+
+    def _do_calc(self):
+        v = self._validate_all()
+        if v is None:
+            return
+        shape, hcp, ace_min, ace_max, else_r, groups = v
+        total_B, mask_samples, atoms = self._run_enumeration(shape, hcp, ace_min, ace_max, groups, else_r)
+        self._apply_edited_rates_to(atoms)
+        self.atoms = atoms
+        self.mask_samples = mask_samples
+        self.groups = groups
+        self._render_results(total_B, atoms, len(groups), show_final=True)
+
+    def _apply_edited_rates_to(self, atoms):
+        if not self.atomic_entries:
+            return
+        for atom in atoms:
+            for ae in self.atomic_entries:
+                if ae['mask'] != atom['mask']:
+                    continue
+                txt = ae['entry'].get().strip()
+                if not txt:
+                    continue
+                try:
+                    val = float(txt)
+                    atom['rate'] = val
+                    if atom['rule'].startswith("自动"):
+                        atom['rule'] += "(已改)"
+                except ValueError:
+                    pass
+                break
 
     # ── 渲染结果 ──
-    def _render_results(self, remaining, total_B, atoms, ng):
+    def _render_results(self, total_B, atoms, ng, show_final=True):
         for w in self.results_frame.winfo_children():
             w.destroy()
         self.atomic_entries = []
@@ -674,8 +1137,13 @@ class BridgeApp:
 
         r = 0
         ttk.Label(self.results_frame,
-                  text=f"剩余牌数: {remaining}    |B| = {total_B:,}   (满足牌型+HCP+A数的组合权重总和)",
+                  text=f"|B| = {total_B:,}   (满足牌型+HCP+A数的组合权重总和)",
                   font=("", 10, "bold")).grid(row=r, column=0, columnspan=9, sticky='w'); r += 1
+
+        if not show_final:
+            ttk.Label(self.results_frame,
+                      text="🔀 交叉预览模式 — 所有成功率可编辑，填完后点「▶ 计算总成功率」一次性出结果",
+                      foreground='#92400e', font=("", 9, "italic")).grid(row=r, column=0, columnspan=9, sticky='w'); r += 1
 
         ttk.Separator(self.results_frame, orient='horizontal').grid(row=r, column=0, columnspan=9, sticky='we', pady=4); r += 1
 
@@ -688,7 +1156,11 @@ class BridgeApp:
             ttk.Label(self.results_frame, text=h, font=("", 10, "bold")).grid(row=r, column=col, padx=4, sticky='w')
         r += 1
 
+        hidden_count = 0
         for a in atoms:
+            if a['weight'] == 0:
+                hidden_count += 1
+                continue
             if a['mask'] == 0:
                 hit_text = "(未命中任何组)"
             else:
@@ -704,8 +1176,6 @@ class BridgeApp:
             rate_entry = ttk.Entry(self.results_frame, width=8)
             if a['rate'] is not None:
                 rate_entry.insert(0, f"{a['rate']:.1f}")
-                if a['rule'].startswith("自动"):
-                    rate_entry.config(state='readonly')
             rate_entry.grid(row=r, column=3, padx=2)
 
             ttk.Label(self.results_frame, text=a['rule']).grid(row=r, column=4, padx=4, sticky='w')
@@ -720,7 +1190,27 @@ class BridgeApp:
             self.atomic_entries.append({'mask': a['mask'], 'entry': rate_entry})
             r += 1
 
+        if hidden_count > 0:
+            ttk.Label(self.results_frame,
+                      text=f"(已隐藏 {hidden_count} 个无实际分布的交叉组合 — 大牌冲突 / HCP超限 / 牌型不兼容)",
+                      foreground='#888', font=("", 8, "italic")).grid(row=r, column=0, columnspan=9, sticky='w'); r += 1
+
+        pending = getattr(self, '_pending_atomic_rates', {})
+        if pending:
+            for ae in self.atomic_entries:
+                key = str(ae['mask'])
+                if key in pending:
+                    ae['entry'].delete(0, 'end')
+                    ae['entry'].insert(0, pending[key])
+            self._pending_atomic_rates = {}
+
         ttk.Separator(self.results_frame, orient='horizontal').grid(row=r, column=0, columnspan=9, sticky='we', pady=4); r += 1
+
+        if not show_final:
+            ttk.Label(self.results_frame,
+                      text="✏️ 编辑好后回到上方点「▶ 计算总成功率」",
+                      foreground='#92400e').grid(row=r, column=0, columnspan=9, sticky='w'); r += 1
+            return
 
         ttk.Button(self.results_frame, text="↩ 读取并重新计算总成功率",
                    command=self._recalc_total).grid(row=r, column=0, columnspan=5, sticky='w'); r += 1
@@ -736,14 +1226,26 @@ class BridgeApp:
         if not samples:
             return
 
-        hit_group_union = frozenset()
+        hit_union = frozenset()
         if self.groups:
             for i in range(len(self.groups)):
                 if (mask >> i) & 1:
                     g = self.groups[i]
-                    hit_group_union |= g.get('must_have', frozenset()) | g.get('avoid', frozenset())
+                    hit_union |= g.get('must_have', frozenset()) | g.get('avoid', frozenset())
 
-        sorted_samples = sorted(samples, key=lambda x: -x[1])[:5]
+        merged = {}
+        total_w = 0
+        for cards_fs, w in samples:
+            key_cards = set()
+            for cid in cards_fs:
+                if rank_of(cid) == TEN_RANK and cid not in hit_union:
+                    continue
+                key_cards.add(cid)
+            key = frozenset(key_cards)
+            merged[key] = merged.get(key, 0) + w
+            total_w += w
+
+        top5 = sorted(merged.items(), key=lambda x: -x[1])[:5]
 
         win = tk.Toplevel(self.root)
         win.title(f"大牌示例 — mask={mask:0{len(self.groups or [])}b}")
@@ -752,8 +1254,8 @@ class BridgeApp:
         row_f = ttk.Frame(win)
         row_f.pack(fill='both', expand=True, padx=8, pady=8)
 
-        ttk.Label(row_f, text=f"该原子事件共 {len(samples):,} 种不同大牌组合，"
-                              f"权重 {sum(w for _, w in samples):,}",
+        ttk.Label(row_f, text=f"该原子事件共 {len(samples):,} 种大牌组合，"
+                              f"(合并10后 {len(merged):,} 种)  权重 {total_w:,}",
                   font=("", 10, "bold")).grid(row=0, column=0, columnspan=8, sticky='w', pady=(0, 6))
 
         headers = ["#", "♠", "♥", "♦", "♣"]
@@ -761,18 +1263,12 @@ class BridgeApp:
             c = '#000' if h == '♠' or h == '♣' else '#cc0000' if h in ('♥', '♦') else '#333'
             ttk.Label(row_f, text=h, foreground=c, font=("", 10, "bold")).grid(row=1, column=ci, padx=8, sticky='w')
 
-        for idx, (cards_fs, w) in enumerate(sorted_samples):
+        for idx, (cards_fs, w_sum) in enumerate(top5):
             sample_row = 2 + idx
             ttk.Label(row_f, text=str(idx + 1), width=3).grid(row=sample_row, column=0, padx=4, sticky='w')
             for s in range(4):
                 suit_cards = sorted([cid for cid in cards_fs if suit_of(cid) == s], key=lambda c: rank_of(c))
-                show_labels = []
-                for cid in suit_cards:
-                    rn = rank_of(cid)
-                    if rn == TEN_RANK and cid not in hit_group_union:
-                        continue
-                    show_labels.append(RANK_LABELS[rn])
-                text = ' '.join(show_labels) if show_labels else '—'
+                text = ' '.join(RANK_LABELS[rank_of(cid)] for cid in suit_cards) if suit_cards else '—'
                 lbl = tk.Label(row_f, text=text, fg=SUIT_COLORS[s], font=("Consolas", 10, "bold"))
                 lbl.grid(row=sample_row, column=s + 1, padx=8, sticky='w')
 
@@ -782,11 +1278,14 @@ class BridgeApp:
     def _recalc_total(self):
         if self.atoms is None:
             return
+        entry_map = {ae['mask']: ae['entry'] for ae in self.atomic_entries}
         total = 0.0
-        for i, a in enumerate(self.atoms):
+        for a in self.atoms:
+            if a['weight'] == 0:
+                continue
             try:
-                val = float(self.atomic_entries[i]['entry'].get())
-            except ValueError:
+                val = float(entry_map[a['mask']].get())
+            except (KeyError, ValueError):
                 self.total_lbl.config(text=f"★ 加权总成功率 = 错误: mask={a['mask']} 成功率无效",
                                       foreground='#c00')
                 return
