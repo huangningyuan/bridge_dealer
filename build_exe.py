@@ -14,15 +14,10 @@ for d in ["build"]:
         shutil.rmtree(p)
 
 dist_p = ROOT / "dist"
-hands_backup = None
 if dist_p.exists():
-    hands_dir = dist_p / "hands"
-    if hands_dir.exists():
-        hands_backup = ROOT / "_hands_backup"
-        if hands_backup.exists():
-            shutil.rmtree(hands_backup)
-        shutil.copytree(hands_dir, hands_backup)
-    shutil.rmtree(dist_p)
+    old_exe = dist_p / f"{NAME}.exe"
+    if old_exe.exists():
+        old_exe.unlink()
 
 for f in ROOT.glob(f"{NAME}.spec"):
     f.unlink()
@@ -39,15 +34,6 @@ subprocess.check_call([
     "--name", NAME,
     str(MAIN),
 ], cwd=str(ROOT))
-
-if hands_backup and hands_backup.exists():
-    dest = ROOT / "dist" / "hands"
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    if dest.exists():
-        shutil.rmtree(dest)
-    shutil.copytree(hands_backup, dest)
-    shutil.rmtree(hands_backup)
-    print(f"==> 已恢复 hands/default.json")
 
 exe = ROOT / "dist" / f"{NAME}.exe"
 if not exe.exists():

@@ -1434,8 +1434,10 @@ class BridgeApp:
 
     def _save_inputs(self):
         data = self._collect_inputs()
+        HANDS_DIR.mkdir(exist_ok=True)
         path = filedialog.asksaveasfilename(
             title="保存输入", defaultextension=".json",
+            initialdir=str(HANDS_DIR),
             filetypes=[("JSON 文件", "*.json"), ("所有文件", "*.*")])
         if not path:
             return
@@ -1447,8 +1449,10 @@ class BridgeApp:
             messagebox.showerror("保存失败", str(ex))
 
     def _load_inputs(self):
+        HANDS_DIR.mkdir(exist_ok=True)
         path = filedialog.askopenfilename(
             title="加载输入",
+            initialdir=str(HANDS_DIR),
             filetypes=[("JSON 文件", "*.json"), ("所有文件", "*.*")])
         if not path:
             return
@@ -2030,30 +2034,45 @@ class BridgeApp:
 
         top5 = sorted(merged.items(), key=lambda x: -x[1])[:self.sample_count]
 
+        my_shape = [int(e.get()) for e in self.shape_entries]
+
         win = tk.Toplevel(self.root)
         win.title(f"大牌示例 — mask={mask:0{len(self.groups or [])}b}")
-        win.geometry("760x360")
+        win.geometry("1600x900")
 
         row_f = ttk.Frame(win)
-        row_f.pack(fill='both', expand=True, padx=8, pady=8)
+        row_f.pack(fill='both', expand=True, padx=20, pady=20)
 
         ttk.Label(row_f, text=f"该原子事件共 {len(samples):,} 种大牌组合，"
                               f"(合并10后 {len(merged):,} 种)  权重 {total_w:,}",
-                  font=("", 10, "bold")).grid(row=0, column=0, columnspan=8, sticky='w', pady=(0, 6))
+                  font=("", 18, "bold")).grid(row=0, column=0, columnspan=8, sticky='w', pady=(0, 16))
 
-        headers = ["#", "♠", "♥", "♦", "♣"]
-        for ci, h in enumerate(headers):
-            c = '#000' if h == '♠' or h == '♣' else '#cc0000' if h in ('♥', '♦') else '#333'
-            ttk.Label(row_f, text=h, foreground=c, font=("", 10, "bold")).grid(row=1, column=ci, padx=8, sticky='w')
+        ttk.Label(row_f, text="牌型:", font=("", 16, "bold")).grid(row=1, column=0, padx=8, sticky='w')
+        for s in range(4):
+            suit_lbl = tk.Label(row_f, text=f"{SUITS[s]}{my_shape[s]}", fg=SUIT_COLORS[s],
+                                font=("", 20, "bold"))
+            suit_lbl.grid(row=1, column=s + 1, padx=8, sticky='w')
 
         for idx, (cards_fs, w_sum) in enumerate(top5):
             sample_row = 2 + idx
-            ttk.Label(row_f, text=str(idx + 1), width=3).grid(row=sample_row, column=0, padx=4, sticky='w')
+            ttk.Label(row_f, text=str(idx + 1), width=3, font=("", 18)).grid(row=sample_row, column=0, padx=4, sticky='w')
             for s in range(4):
                 suit_cards = sorted([cid for cid in cards_fs if suit_of(cid) == s], key=lambda c: rank_of(c))
                 text = ' '.join(RANK_LABELS[rank_of(cid)] for cid in suit_cards) if suit_cards else '—'
-                lbl = tk.Label(row_f, text=text, fg=SUIT_COLORS[s], font=("Consolas", 10, "bold"))
-                lbl.grid(row=sample_row, column=s + 1, padx=8, sticky='w')
+                lbl = tk.Label(row_f, text=text, fg=SUIT_COLORS[s], font=("Consolas", 30, "bold"))
+                lbl.grid(row=sample_row, column=s + 1, padx=8, pady=8, sticky='w')
+
+        bottom_row = 2 + len(top5)
+        excluded_by_suit = []
+        for s in range(4):
+            cards = sorted([cid for cid in self.excluded if suit_of(cid) == s], key=lambda c: rank_of(c))
+            excluded_by_suit.append(cards)
+
+        ttk.Label(row_f, text="我方:", font=("", 16, "bold")).grid(row=bottom_row, column=0, padx=8, sticky='w', pady=(16, 0))
+        for s in range(4):
+            text = ' '.join(RANK_LABELS[rank_of(cid)] for cid in excluded_by_suit[s]) if excluded_by_suit[s] else '—'
+            lbl = tk.Label(row_f, text=text, fg=SUIT_COLORS[s], font=("Consolas", 22, "bold"))
+            lbl.grid(row=bottom_row, column=s + 1, padx=8, sticky='w', pady=(16, 0))
 
         ttk.Button(win, text="关闭", command=win.destroy).pack(pady=8)
 
