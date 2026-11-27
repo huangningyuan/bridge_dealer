@@ -1,10 +1,10 @@
 import json
 import sys
 import tkinter as tk
-from tkinter import ttk, messagebox, filedialog
-from itertools import combinations
+from itertools import combinations, product
 from math import comb
 from pathlib import Path
+from tkinter import ttk, messagebox, filedialog
 
 if getattr(sys, 'frozen', False):
     _APP_DIR = Path(sys.executable).parent
@@ -172,6 +172,355 @@ def compute_atomic_table(mask_w, total_B, else_rate, n_groups):
     return atoms
 
 
+class LogicExprParser:
+    """Parse boolean expression like 1||2, 1&!2, 1|(2&^3), variables are 1-indexed group numbers.
+    Returns an AST that can be evaluated against a mask."""
+
+    def __init__(self, text, n_vars):
+        self.text = text
+        self.n_vars = n_vars
+        self.pos = 0
+
+    def parse(self):
+        self.pos = 0
+        result = self._parse_or()
+        self._skip_ws()
+        if self.pos < len(self.text):
+            raise ValueError(f"意外字符 at {self.pos}: '{self.text[self.pos:]}'")
+        return result
+
+    def _skip_ws(self):
+        while self.pos < len(self.text) and self.text[self.pos].isspace():
+            self.pos += 1
+
+    def _peek(self):
+        self._skip_ws()
+        if self.pos >= len(self.text):
+            return ''
+        return self.text[self.pos]
+
+    def _consume(self, s):
+        self._skip_ws()
+        if not self.text.startswith(s, self.pos):
+            raise ValueError(f"期望 '{s}' at {self.pos}")
+        self.pos += len(s)
+
+    def _parse_or(self):
+        left = self._parse_xor()
+        while self._peek() == '|':
+            self._consume('|')
+            if self._peek() == '|':
+                self._consume('|')
+            right = self._parse_xor()
+            left = ('or', left, right)
+        return left
+
+    def _parse_xor(self):
+        left = self._parse_and()
+        while self._peek() == '^':
+            self._consume('^')
+            right = self._parse_and()
+            left = ('xor', left, right)
+        return left
+
+    def _parse_and(self):
+        left = self._parse_not()
+        while self._peek() == '&':
+            self._consume('&')
+            right = self._parse_not()
+            left = ('and', left, right)
+        return left
+
+    def _parse_not(self):
+        if self._peek() == '!':
+            self._consume('!')
+            operand = self._parse_not()
+            return ('not', operand)
+        if self._peek() == '^':
+            self._consume('^')
+            operand = self._parse_not()
+            return ('not', operand)
+        return self._parse_primary()
+
+    def _parse_primary(self):
+        c = self._peek()
+        if c == '(':
+            self._consume('(')
+            result = self._parse_or()
+            self._consume(')')
+            return result
+        is_g = False
+        if c.upper() == 'G':
+            self._consume('G')
+            is_g = True
+        if self._peek().isdigit():
+            start = self.pos
+            while self.pos < len(self.text) and self.text[self.pos].isdigit():
+                self.pos += 1
+            n = int(self.text[start:self.pos])
+            if not is_g and n == 0:
+                return ('const', False)
+            if not is_g and n == 1:
+                return ('const', True)
+            if n < 1 or n > self.n_vars:
+                raise ValueError(f"组号 {n} 超出范围 1..{self.n_vars}")
+            return ('var', n - 1)
+        raise ValueError(f"无法解析 at {self.pos}: '{self.text[self.pos:]}'")
+
+
+def _eval_ast(ast, mask):
+    op = ast[0]
+    if op == 'const':
+        return ast[1]
+    if op == 'var':
+        idx = ast[1]
+        return bool((mask >> idx) & 1)
+    if op == 'not':
+        return not _eval_ast(ast[1], mask)
+    if op == 'and':
+        return _eval_ast(ast[1], mask) and _eval_ast(ast[2], mask)
+    if op == 'or':
+        return _eval_ast(ast[1], mask) or _eval_ast(ast[2], mask)
+    if op == 'xor':
+        return _eval_ast(ast[1], mask) ^ _eval_ast(ast[2], mask)
+    raise ValueError(f"未知 AST 节点: {op}")
+
+
+def _adjust_ast_for_delete(ast, deleted_idx, new_n):
+    op = ast[0]
+    if op == 'var':
+        idx = ast[1]
+        if idx == deleted_idx:
+            return ('const', False)
+        if idx > deleted_idx:
+            return ('var', idx - 1)
+        return ast
+    if op == 'not':
+        inner = _adjust_ast_for_delete(ast[1], deleted_idx, new_n)
+        if inner[0] == 'const':
+            return ('const', not inner[1])
+        return ('not', inner)
+    if op in ('and', 'or', 'xor'):
+        l = _adjust_ast_for_delete(ast[1], deleted_idx, new_n)
+        r = _adjust_ast_for_delete(ast[2], deleted_idx, new_n)
+        if l[0] == 'const' and r[0] == 'const':
+            if op == 'and':
+                return ('const', l[1] and r[1])
+            if op == 'or':
+                return ('const', l[1] or r[1])
+            if op == 'xor':
+                return ('const', l[1] ^ r[1])
+        if l[0] == 'const':
+            if op == 'and':
+                return r if l[1] else ('const', False)
+            if op == 'or':
+                return ('const', True) if l[1] else r
+            if op == 'xor':
+                return ('not', r) if l[1] else r
+        if r[0] == 'const':
+            if op == 'and':
+                return l if r[1] else ('const', False)
+            if op == 'or':
+                return ('const', True) if r[1] else l
+            if op == 'xor':
+                return ('not', l) if r[1] else l
+        return (op, l, r)
+    raise ValueError(f"未知 AST 节点: {op}")
+
+
+def _ast_to_expr(ast, parent_prec=0):
+    PREC = {'or': 1, 'xor': 2, 'and': 3, 'not': 4}
+    op = ast[0]
+    if op == 'var':
+        return f"G{ast[1] + 1}"
+    if op == 'const':
+        return '1' if ast[1] else '0'
+    if op == 'not':
+        inner = _ast_to_expr(ast[1], PREC['not'])
+        return f"!{inner}"
+    if op in ('and', 'or', 'xor'):
+        sym = {'and': '&', 'or': '||', 'xor': '^'}[op]
+        cur_prec = PREC[op]
+        left = _ast_to_expr(ast[1], cur_prec)
+        right = _ast_to_expr(ast[2], cur_prec)
+        if cur_prec < parent_prec:
+            return f"({left}{sym}{right})"
+        return f"{left}{sym}{right}"
+    raise ValueError(f"未知 AST 节点: {op}")
+
+
+def _parse_expr_to_ast(text, n_vars):
+    if not text or not text.strip():
+        raise ValueError("表达式为空")
+    return LogicExprParser(text, n_vars).parse()
+
+
+def eval_logic_expr(text, n_vars):
+    """Return a bitmask where bit m is 1 iff mask=m satisfies the expression."""
+    ast = _parse_expr_to_ast(text, n_vars)
+    result = 0
+    total = 1 << n_vars
+    for m in range(total):
+        if _eval_ast(ast, m):
+            result |= 1 << m
+    return result
+
+
+def _count_bits(x):
+    return bin(x).count('1')
+
+
+def _merge_legal(a, b, n_vars, minterms_set):
+    merged_mask = a['mask'] & b['mask']
+    changed_bit = a['mask'] ^ b['mask']
+    merged_dc = a['dc'] | b['dc'] | changed_bit
+    term = {'mask': merged_mask, 'dc': merged_dc, 'covered': False}
+    for combo in product([0, 1], repeat=_count_bits(merged_dc)):
+        actual_mask = merged_mask
+        dc_bits = [bi for bi in range(n_vars) if merged_dc & (1 << bi)]
+        for idx, bit_val in enumerate(combo):
+            if bit_val:
+                actual_mask |= 1 << dc_bits[idx]
+        if actual_mask not in minterms_set:
+            return None
+    return term
+
+
+def _can_merge(a, b, n_vars):
+    diff = a['mask'] ^ b['mask']
+    diff &= ~(a['dc'] | b['dc'])
+    if _count_bits(diff) != 1:
+        return False
+    return True
+
+
+def _term_covers_mask(term, mask, n_vars):
+    for b in range(n_vars):
+        if term['dc'] & (1 << b):
+            continue
+        if (term['mask'] >> b) & 1 != (mask >> b) & 1:
+            return False
+    return True
+
+
+def _prime_implicants(minterms, n_vars):
+    minterms_set = set(minterms)
+    groups = {}
+    for m in minterms:
+        bc = _count_bits(m)
+        groups.setdefault(bc, []).append({'mask': m, 'dc': 0, 'covered': False})
+
+    all_primes = []
+    while groups:
+        group_keys = sorted(groups.keys())
+        new_groups = {}
+        merged_set = set()
+        for ki in group_keys:
+            for kj in group_keys:
+                if kj <= ki:
+                    continue
+                if kj - ki != 1:
+                    continue
+                for pi in groups[ki]:
+                    for pj in groups[kj]:
+                        if _can_merge(pi, pj, n_vars):
+                            pi['covered'] = True
+                            pj['covered'] = True
+                            mt = _merge_legal(pi, pj, n_vars, minterms_set)
+                            if mt is None:
+                                continue
+                            key = (mt['mask'], mt['dc'])
+                            if key not in merged_set:
+                                merged_set.add(key)
+                                new_bc = _count_bits(mt['mask'] & ~mt['dc'])
+                                new_groups.setdefault(new_bc, []).append(mt)
+        for k in group_keys:
+            for p in groups[k]:
+                if not p['covered']:
+                    all_primes.append(p)
+        groups = new_groups
+    return all_primes
+
+
+def _essence_and_selection(primes, minterms, n_vars):
+    cover_count = {}
+    minterm_covers = {}
+    for pi, term in enumerate(primes):
+        covers = set()
+        for m in minterms:
+            if _term_covers_mask(term, m, n_vars):
+                covers.add(m)
+        for m in covers:
+            minterm_covers.setdefault(m, set()).add(pi)
+        cover_count[pi] = covers
+
+    selected = set()
+    uncovered = set(minterms)
+    while uncovered:
+        essential = None
+        for m in list(uncovered):
+            candidates = minterm_covers.get(m, set())
+            if len(candidates) == 1:
+                essential = candidates.pop()
+                break
+        if essential is None:
+            break
+        selected.add(essential)
+        for m in cover_count[essential]:
+            uncovered.discard(m)
+
+    while uncovered:
+        best_pi = None
+        best_cover = -1
+        for pi in range(len(primes)):
+            if pi in selected:
+                continue
+            cov = len(cover_count[pi] & uncovered)
+            if cov > best_cover:
+                best_cover = cov
+                best_pi = pi
+        if best_pi is None or best_cover == 0:
+            break
+        selected.add(best_pi)
+        for m in cover_count[best_pi]:
+            uncovered.discard(m)
+
+    return selected
+
+
+def simplify_masks_to_expr(mask_set, n_vars):
+    """Minimal sum-of-products expression for given mask_set over n_vars variables (G1..Gn)."""
+    if not mask_set:
+        return "0"
+    if mask_set == set(range(1 << n_vars)):
+        return "1"
+
+    primes = _prime_implicants(list(mask_set), n_vars)
+    selected_indices = _essence_and_selection(primes, list(mask_set), n_vars)
+    if not selected_indices:
+        return "0"
+
+    def format_term(term):
+        parts = []
+        for b in range(n_vars):
+            if term['dc'] & (1 << b):
+                continue
+            name = f"G{b+1}"
+            if term['mask'] & (1 << b):
+                parts.append(name)
+            else:
+                parts.append(f"!{name}")
+        return "&".join(parts) if parts else "1"
+
+    prime_exprs = []
+    for pi in sorted(selected_indices):
+        prime_exprs.append(format_term(primes[pi]))
+
+    if len(prime_exprs) == 1:
+        return prime_exprs[0]
+    return "||".join(prime_exprs)
+
+
 class BridgeApp:
     def __init__(self, root):
         self.root = root
@@ -192,14 +541,16 @@ class BridgeApp:
         self.n_groups_ui = 0
         self.group_hcp_labels = []
         self.hcp_lbls = []
+        self.sample_count = 10
         self._dirty = False
         self._auto_save_job = None
+        self.merge_rules = []
 
         self._build_excluded()
         self._build_constraints()
         self._build_groups()
         self._build_actions()
-        self._build_results()
+        self._build_step4_rate()
 
         HANDS_DIR.mkdir(exist_ok=True)
         if DEFAULT_SAVE.exists():
@@ -211,10 +562,45 @@ class BridgeApp:
         self._bind_auto_save()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
+    def _make_collapsible(self, parent, title, row, default_open=True, rowspan=1):
+        outer = ttk.Frame(parent)
+        outer.grid(row=row, column=0, columnspan=6, rowspan=rowspan,
+                   sticky='we', padx=8, pady=4)
+
+        header = ttk.Frame(outer, relief='groove')
+        header.pack(fill='x')
+
+        toggle_var = tk.StringVar(value='▼' if default_open else '▶')
+        toggle_lbl = ttk.Label(header, textvariable=toggle_var, cursor='hand2', width=2)
+        toggle_lbl.pack(side='left', padx=(2, 4), pady=2)
+        title_lbl = ttk.Label(header, text=title, cursor='hand2',
+                              font=("", 10, "bold"))
+        title_lbl.pack(side='left', pady=2)
+
+        content = ttk.Frame(outer, padding=4)
+        content.pack(fill='x', expand=True)
+        if not default_open:
+            content.pack_forget()
+
+        state = {'open': default_open}
+
+        def toggle(evt=None):
+            state['open'] = not state['open']
+            if state['open']:
+                content.pack(fill='x', expand=True)
+                toggle_var.set('▼')
+            else:
+                content.pack_forget()
+                toggle_var.set('▶')
+
+        for w in (header, toggle_lbl, title_lbl):
+            w.bind('<Button-1>', toggle)
+
+        return content
+
     # ── Step 1: 排除牌 ──
     def _build_excluded(self):
-        f = ttk.LabelFrame(self.root, text=" Step 1: 排除 13 张牌 ", padding=5)
-        f.grid(row=0, column=0, columnspan=6, sticky='we', padx=8, pady=4)
+        f = self._make_collapsible(self.root, " Step 1: 排除 13 张牌 ", row=0)
 
         self.excl_count_lbl = ttk.Label(f, text="已选: 0 / 13")
         self.excl_count_lbl.grid(row=0, column=0, columnspan=14, sticky='e')
@@ -252,8 +638,7 @@ class BridgeApp:
 
     # ── Step 2: 基本约束 ──
     def _build_constraints(self):
-        f = ttk.LabelFrame(self.root, text=" Step 2: 基本约束 ", padding=5)
-        f.grid(row=1, column=0, columnspan=6, sticky='we', padx=8, pady=4)
+        f = self._make_collapsible(self.root, " Step 2: 基本约束 ", row=1)
 
         ttk.Label(f, text="牌型:").grid(row=0, column=0, sticky='w', padx=2)
         self.shape_entries = []
@@ -338,8 +723,7 @@ class BridgeApp:
     HONOR_RANKS_UI = [0, 1, 2, 3, 4]
 
     def _build_groups(self):
-        self.groups_frame = ttk.LabelFrame(self.root, text=" Step 3: 关心大牌组 (每组: 必须包含的大牌 + 不能同时有的大牌) ", padding=5)
-        self.groups_frame.grid(row=2, column=0, columnspan=6, sticky='we', padx=8, pady=4)
+        self.groups_frame = self._make_collapsible(self.root, " Step 3: 关心大牌组 (每组: 必须包含的大牌 + 不能同时有的大牌) ", row=2)
 
         for _ in range(1):
             self._add_group()
@@ -349,7 +733,14 @@ class BridgeApp:
         self.add_group_btn = ttk.Button(bottom_frame, text="+ 添加一组 (最多6)", command=self._add_group)
         self.add_group_btn.pack(side='left', padx=4)
 
-        ttk.Label(bottom_frame, text="未命中任何组的成功率:").pack(side='left', padx=(30, 2))
+        ttk.Label(bottom_frame, text="样例条数:").pack(side='left', padx=(12, 2))
+        self.sample_count_entry = ttk.Entry(bottom_frame, width=4)
+        self.sample_count_entry.insert(0, str(self.sample_count))
+        self.sample_count_entry.pack(side='left', padx=2)
+        self.sample_count_entry.bind('<FocusOut>', lambda ev: self._update_sample_count())
+        self.sample_count_entry.bind('<Return>', lambda ev: self._update_sample_count())
+
+        ttk.Label(bottom_frame, text="未命中任何组的成功率:").pack(side='left', padx=(12, 2))
         self.else_rate_entry = ttk.Entry(bottom_frame, width=6)
         self.else_rate_entry.insert(0, "0")
         self.else_rate_entry.pack(side='left', padx=2)
@@ -401,13 +792,32 @@ class BridgeApp:
         if self.n_groups_ui <= 1:
             messagebox.showinfo("提示", "至少保留一组")
             return
+        old_n = self.n_groups_ui
+        new_n = old_n - 1
         gw = self.group_widgets.pop(idx)
         gw['frame'].destroy()
         self.group_hcp_labels.pop(idx)
         self.hcp_lbls.pop(idx)
         self.n_groups_ui -= 1
         self._renumber_groups()
+        self._adjust_merge_rules_for_group_delete(idx, old_n, new_n)
         self._mark_dirty()
+
+    def _adjust_merge_rules_for_group_delete(self, deleted_idx, old_n, new_n):
+        for rule in self.merge_rules:
+            expr_var = rule.get('expr_var')
+            if not expr_var:
+                continue
+            text = expr_var.get().strip()
+            if not text:
+                continue
+            try:
+                ast = _parse_expr_to_ast(text, old_n)
+                adjusted = _adjust_ast_for_delete(ast, deleted_idx, new_n)
+                new_expr = _ast_to_expr(adjusted)
+                expr_var.set(new_expr)
+            except Exception:
+                pass
 
     def _renumber_groups(self):
         for i, gw in enumerate(self.group_widgets):
@@ -628,6 +1038,20 @@ class BridgeApp:
                 color = '#15803d'
             lbl.config(text=' '.join(parts), foreground=color)
 
+    def _update_sample_count(self):
+        try:
+            n = int(self.sample_count_entry.get())
+            if n < 1:
+                n = 1
+            elif n > 200:
+                n = 200
+        except ValueError:
+            n = 10
+        self.sample_count = n
+        self.sample_count_entry.delete(0, 'end')
+        self.sample_count_entry.insert(0, str(n))
+        self._mark_dirty()
+
     def _validate_and_enumerate(self):
         if len(self.excluded) != 13:
             messagebox.showwarning("提示", "请先在 Step 1 排除 13 张牌")
@@ -666,7 +1090,7 @@ class BridgeApp:
             key = frozenset(key_cards)
             merged[key] = merged.get(key, 0) + w
 
-        top5 = sorted(merged.items(), key=lambda x: -x[1])[:5]
+        top5 = sorted(merged.items(), key=lambda x: -x[1])[:self.sample_count]
         pr = (total_w / total_B * 100) if total_B else 0
 
         win = tk.Toplevel(self.root)
@@ -780,6 +1204,34 @@ class BridgeApp:
         ttk.Separator(f, orient='vertical').pack(side='left', fill='y', padx=8)
         ttk.Button(f, text="🔀 预览交叉分组", command=self._preview_cross).pack(side='left', padx=4)
         ttk.Button(f, text="▶ 计算总成功率", command=self._do_calc).pack(side='left', padx=4)
+        ttk.Separator(f, orient='vertical').pack(side='left', fill='y', padx=8)
+        ttk.Button(f, text="📊 对手张数分布表", command=self._show_opponent_splits).pack(side='left', padx=4)
+
+    def _build_step4_rate(self):
+        outer = self._make_collapsible(self.root, " Step 4: 填写成功率 — 左栏选mask → 自动生成最简式，或右栏直接写表达式 ", row=4)
+        outer.columnconfigure(0, weight=1, uniform='step4')
+        outer.columnconfigure(1, weight=1, uniform='step4')
+
+        left = ttk.LabelFrame(outer, text="未覆盖原子事件 (可多选)", padding=4)
+        left.grid(row=0, column=0, sticky='nsew', padx=(0, 4))
+        self.step4_left = left
+        self._step4_left_widgets = []
+
+        right = ttk.LabelFrame(outer, text="合并规则 (表达式 + 成功率)", padding=4)
+        right.grid(row=0, column=1, sticky='nsew', padx=(4, 0))
+        self.step4_right = right
+
+        bottom = ttk.Frame(outer)
+        bottom.grid(row=1, column=0, columnspan=2, sticky='we', pady=(6, 0))
+        ttk.Button(bottom, text="🔁 生成最简式 (从左侧勾选)", width=24,
+                   command=self._step4_simplify_checked).pack(side='left', padx=(0, 4))
+        ttk.Button(bottom, text="+ 添加空规则", width=12,
+                   command=lambda: self._add_merge_rule_row()).pack(side='left', padx=4)
+        ttk.Button(bottom, text="⟲ 刷新覆盖状态", width=14,
+                   command=self._step4_refresh).pack(side='left', padx=4)
+        self.step4_total_lbl = ttk.Label(bottom, text="★ 加权总成功率 = 待计算",
+                                         font=("", 11, "bold"), foreground='#006')
+        self.step4_total_lbl.pack(side='right', padx=4)
 
     def _collect_inputs(self):
         groups_data = []
@@ -803,6 +1255,14 @@ class BridgeApp:
                 txt = ae['entry'].get().strip()
                 if txt:
                     atomic_rates[ae['mask']] = txt
+        merge_rules_data = []
+        for rule in self.merge_rules:
+            expr = rule.get('expr_var')
+            rate = rule.get('rate_var')
+            merge_rules_data.append({
+                'expr': expr.get() if expr else '',
+                'rate': rate.get() if rate else '',
+            })
         return {
             'excluded': sorted(card_text(c) for c in self.excluded),
             'shape': [e.get() for e in self.shape_entries],
@@ -811,7 +1271,9 @@ class BridgeApp:
             'ace': self.ace_entry.get(),
             'groups': groups_data,
             'else_rate': self.else_rate_entry.get(),
+            'sample_count': self.sample_count,
             'atomic_rates': atomic_rates,
+            'merge_rules': merge_rules_data,
         }
 
     @staticmethod
@@ -825,6 +1287,7 @@ class BridgeApp:
     def _restore_inputs(self, data):
         self._clear_all()
         self._pending_atomic_rates = data.get('atomic_rates', {})
+        self._pending_merge_rules = data.get('merge_rules', [])
 
         for v in data.get('excluded', []):
             try:
@@ -885,10 +1348,24 @@ class BridgeApp:
         self.else_rate_entry.delete(0, 'end')
         self.else_rate_entry.insert(0, str(data.get('else_rate', '0')))
 
+        sc = data.get('sample_count', 10)
+        try:
+            sc = int(sc)
+            if sc < 1:
+                sc = 10
+        except (ValueError, TypeError):
+            sc = 10
+        self.sample_count = sc
+        self.sample_count_entry.delete(0, 'end')
+        self.sample_count_entry.insert(0, str(sc))
+
         self._refresh_group_buttons()
         self._update_shape_sum()
         self._check_target_rollback()
         self._dirty = False
+
+        if self._pending_merge_rules:
+            self.root.after(100, self._do_calc)
 
     def _clear_all(self):
         for cid in list(self.excluded):
@@ -919,6 +1396,10 @@ class BridgeApp:
                         fg=SUIT_COLORS[si], activebackground='#e0e0e0')
         self.else_rate_entry.delete(0, 'end')
         self.else_rate_entry.insert(0, '0')
+        self.sample_count = 10
+        self.sample_count_entry.delete(0, 'end')
+        self.sample_count_entry.insert(0, '10')
+        self.merge_rules = []
         self._refresh_group_buttons()
 
     def _bind_auto_save(self):
@@ -927,6 +1408,7 @@ class BridgeApp:
         self.hcp_entry.bind('<KeyRelease>', lambda ev: self._mark_dirty())
         self.ace_entry.bind('<KeyRelease>', lambda ev: self._mark_dirty())
         self.else_rate_entry.bind('<KeyRelease>', lambda ev: self._mark_dirty())
+        self.sample_count_entry.bind('<KeyRelease>', lambda ev: self._mark_dirty())
 
     def _mark_dirty(self):
         self._dirty = True
@@ -977,30 +1459,6 @@ class BridgeApp:
             messagebox.showinfo("成功", f"已加载\n{path}")
         except Exception as ex:
             messagebox.showerror("加载失败", str(ex))
-
-    def _build_results(self):
-        outer = ttk.LabelFrame(self.root, text=" 结果 ", padding=2)
-        outer.grid(row=4, column=0, columnspan=6, sticky='nsew', padx=8, pady=4)
-        self.root.rowconfigure(4, weight=1)
-        self.root.columnconfigure(0, weight=1)
-
-        self.res_canvas = tk.Canvas(outer, highlightthickness=0, borderwidth=0)
-        self.res_scroll = ttk.Scrollbar(outer, orient='vertical', command=self.res_canvas.yview)
-        self.results_frame = ttk.Frame(self.res_canvas)
-
-        self.results_frame.bind(
-            '<Configure>',
-            lambda e: self.res_canvas.configure(scrollregion=self.res_canvas.bbox('all')))
-        self.res_canvas.create_window((0, 0), window=self.results_frame, anchor='nw')
-        self.res_canvas.configure(yscrollcommand=self.res_scroll.set)
-
-        self.res_canvas.pack(side='left', fill='both', expand=True)
-        self.res_scroll.pack(side='right', fill='y')
-
-        def _on_mousewheel(event):
-            self.res_canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
-        self.res_canvas.bind('<Enter>', lambda e: self.res_canvas.bind_all('<MouseWheel>', _on_mousewheel))
-        self.res_canvas.bind('<Leave>', lambda e: self.res_canvas.unbind_all('<MouseWheel>'))
 
     # ── 收集关心组 ──
     def _collect_groups(self):
@@ -1086,16 +1544,7 @@ class BridgeApp:
         return total_B, mask_samples, atoms
 
     def _preview_cross(self):
-        v = self._validate_all()
-        if v is None:
-            return
-        shape, hcp, ace_min, ace_max, else_r, groups = v
-        total_B, mask_samples, atoms = self._run_enumeration(shape, hcp, ace_min, ace_max, groups, else_r)
-        self._apply_edited_rates_to(atoms)
-        self.atoms = atoms
-        self.mask_samples = mask_samples
-        self.groups = groups
-        self._render_results(total_B, atoms, len(groups), show_final=False)
+        self._do_calc()
 
     def _do_calc(self):
         v = self._validate_all()
@@ -1103,123 +1552,457 @@ class BridgeApp:
             return
         shape, hcp, ace_min, ace_max, else_r, groups = v
         total_B, mask_samples, atoms = self._run_enumeration(shape, hcp, ace_min, ace_max, groups, else_r)
-        self._apply_edited_rates_to(atoms)
         self.atoms = atoms
         self.mask_samples = mask_samples
         self.groups = groups
-        self._render_results(total_B, atoms, len(groups), show_final=True)
+        self.ng_vars = len(groups)
+        self._merge_vars = []
 
-    def _apply_edited_rates_to(self, atoms):
-        if not self.atomic_entries:
+        self._render_step4(atoms, len(groups))
+        self._step4_refresh()
+
+    # ── 合并规则 ──
+    def _load_pending_merge_rules(self):
+        pending = getattr(self, '_pending_merge_rules', None)
+        if not pending:
+            for rule in self.merge_rules:
+                rule['expr_var'].set(rule.get('expr', ''))
+                rule['rate_var'].set(rule.get('rate', ''))
             return
-        for atom in atoms:
-            for ae in self.atomic_entries:
-                if ae['mask'] != atom['mask']:
-                    continue
-                txt = ae['entry'].get().strip()
-                if not txt:
-                    continue
-                try:
-                    val = float(txt)
-                    atom['rate'] = val
-                    if atom['rule'].startswith("自动"):
-                        atom['rule'] += "(已改)"
-                except ValueError:
-                    pass
-                break
+        self.merge_rules = []
+        for rd in pending:
+            self._add_merge_rule_row(
+                expr=rd.get('expr', ''),
+                rate=rd.get('rate', ''),
+            )
+        self._pending_merge_rules = None
 
-    # ── 渲染结果 ──
-    def _render_results(self, total_B, atoms, ng, show_final=True):
-        for w in self.results_frame.winfo_children():
+    def _add_merge_rule_row(self, expr='', rate=''):
+        rule = {
+            'expr_var': tk.StringVar(value=expr),
+            'rate_var': tk.StringVar(value=rate),
+            'row_frame': None,
+            'coverage_lbl': None,
+            'delete_btn': None,
+        }
+        self.merge_rules.append(rule)
+        return rule
+
+    def _get_merge_mask_set(self, expr, n_vars):
+        if not expr or not expr.strip():
+            return set()
+        try:
+            covered = eval_logic_expr(expr, n_vars)
+        except ValueError as e:
+            raise ValueError(f"表达式解析失败: {e}")
+        return {m for m in range(1 << n_vars) if (covered >> m) & 1}
+
+    # ── Step4 渲染 ──
+    def _render_step4(self, atoms, ng):
+        for w in self.step4_left.winfo_children():
             w.destroy()
-        self.atomic_entries = []
-        self.total_lbl = None
+        for w in self.step4_right.winfo_children():
+            w.destroy()
+        self._step4_left_widgets = []
+        self._step4_owner_by_mask = {}
+        self._step4_rule_labels = []
 
-        r = 0
-        ttk.Label(self.results_frame,
-                  text=f"|B| = {total_B:,}   (满足牌型+HCP+A数的组合权重总和)",
-                  font=("", 10, "bold")).grid(row=r, column=0, columnspan=9, sticky='w'); r += 1
-
-        if not show_final:
-            ttk.Label(self.results_frame,
-                      text="🔀 交叉预览模式 — 所有成功率可编辑，填完后点「▶ 计算总成功率」一次性出结果",
-                      foreground='#92400e', font=("", 9, "italic")).grid(row=r, column=0, columnspan=9, sticky='w'); r += 1
-
-        ttk.Separator(self.results_frame, orient='horizontal').grid(row=r, column=0, columnspan=9, sticky='we', pady=4); r += 1
-
-        if ng == 0:
-            ttk.Label(self.results_frame, text="（未设置关心大牌组，无需原子事件分解）").grid(row=r, column=0, sticky='w'); r += 1
-            return
-
-        headers = ["mask", "命中组", "概率 Pr", "成功率(%)", "规则", "大牌示例"]
-        for col, h in enumerate(headers):
-            ttk.Label(self.results_frame, text=h, font=("", 10, "bold")).grid(row=r, column=col, padx=4, sticky='w')
-        r += 1
+        hdr = ttk.Frame(self.step4_left)
+        hdr.pack(fill='x')
+        ttk.Label(hdr, text="☑", width=3, anchor='center', font=("", 9, "bold")).grid(row=0, column=0)
+        ttk.Label(hdr, text="mask", width=8, anchor='w', font=("", 9, "bold")).grid(row=0, column=1)
+        ttk.Label(hdr, text="概率 Pr", width=11, anchor='e', font=("", 9, "bold")).grid(row=0, column=2)
+        ttk.Label(hdr, text="命中组", anchor='w', font=("", 9, "bold")).grid(row=0, column=3, sticky='w', padx=(6, 0))
+        ttk.Label(hdr, text="大牌示例", width=9, anchor='center', font=("", 9, "bold")).grid(row=0, column=4, padx=(6, 0))
+        hdr.columnconfigure(3, weight=1)
 
         hidden_count = 0
         for a in atoms:
             if a['weight'] == 0:
                 hidden_count += 1
                 continue
-            if a['mask'] == 0:
-                hit_text = "(未命中任何组)"
-            else:
-                hit_text = ' + '.join(f'G{i + 1}' for i in a['hit'])
-
             mask_str = f"{a['mask']:0{ng}b}"
             prob_str = f"{a['prob'] * 100:.4f}%"
+            hit_text = "(无)" if a['mask'] == 0 else \
+                ' + '.join(f'G{i + 1}' for i in a['hit'])
 
-            ttk.Label(self.results_frame, text=mask_str).grid(row=r, column=0, padx=4, sticky='w')
-            ttk.Label(self.results_frame, text=hit_text).grid(row=r, column=1, padx=4, sticky='w')
-            ttk.Label(self.results_frame, text=prob_str).grid(row=r, column=2, padx=4, sticky='w')
+            row = ttk.Frame(self.step4_left)
+            row.pack(fill='x', pady=1)
+            row.columnconfigure(3, weight=1)
+            var = tk.BooleanVar(value=False)
+            ttk.Checkbutton(row, variable=var, command=self._step4_left_check_changed).grid(row=0, column=0)
+            ttk.Label(row, text=mask_str, width=8, anchor='w').grid(row=0, column=1)
+            ttk.Label(row, text=prob_str, width=11, anchor='e').grid(row=0, column=2)
+            ttk.Label(row, text=hit_text, anchor='w').grid(row=0, column=3, sticky='w', padx=(6, 0))
+            ttk.Button(row, text="👁 查看", width=8,
+                       command=lambda m=a['mask']: self._show_samples(m)).grid(row=0, column=4, padx=(6, 0))
 
-            rate_entry = ttk.Entry(self.results_frame, width=8)
-            if a['rate'] is not None:
-                rate_entry.insert(0, f"{a['rate']:.1f}")
-            rate_entry.grid(row=r, column=3, padx=2)
-
-            ttk.Label(self.results_frame, text=a['rule']).grid(row=r, column=4, padx=4, sticky='w')
-
-            has_samples = self.mask_samples and self.mask_samples.get(a['mask'])
-            if has_samples:
-                ttk.Button(self.results_frame, text="👁 查看 (最多5个)", width=14,
-                           command=lambda m=a['mask']: self._show_samples(m)).grid(row=r, column=5, padx=4)
-            else:
-                ttk.Label(self.results_frame, text="—").grid(row=r, column=5, padx=4)
-
-            self.atomic_entries.append({'mask': a['mask'], 'entry': rate_entry})
-            r += 1
+            self._step4_left_widgets.append({
+                'mask': a['mask'],
+                'var': var,
+                'frame': row,
+                'covered': False,
+            })
 
         if hidden_count > 0:
-            ttk.Label(self.results_frame,
-                      text=f"(已隐藏 {hidden_count} 个无实际分布的交叉组合 — 大牌冲突 / HCP超限 / 牌型不兼容)",
-                      foreground='#888', font=("", 8, "italic")).grid(row=r, column=0, columnspan=9, sticky='w'); r += 1
+            ttk.Label(self.step4_left,
+                      text=f"(隐藏 {hidden_count} 个无分布mask)",
+                      foreground='#888', font=("", 8, "italic")).pack(anchor='w', pady=(2, 0))
 
-        pending = getattr(self, '_pending_atomic_rates', {})
+        header = ttk.Frame(self.step4_right)
+        header.pack(fill='x')
+        ttk.Label(header, text="表达式", width=24, font=("", 9, "bold")).grid(row=0, column=0, padx=2, sticky='w')
+        ttk.Label(header, text="成功率(%)", width=10, font=("", 9, "bold")).grid(row=0, column=1, padx=2, sticky='w')
+        ttk.Label(header, text="覆盖预览", font=("", 9, "bold")).grid(row=0, column=2, padx=2, sticky='w')
+        ttk.Label(header, text="", width=3).grid(row=0, column=3)
+        header.columnconfigure(2, weight=1)
+
+        pending = getattr(self, '_pending_merge_rules', None)
         if pending:
-            for ae in self.atomic_entries:
-                key = str(ae['mask'])
-                if key in pending:
-                    ae['entry'].delete(0, 'end')
-                    ae['entry'].insert(0, pending[key])
-            self._pending_atomic_rates = {}
+            self.merge_rules = []
+            for rd in pending:
+                self._add_merge_rule_row(
+                    expr=rd.get('expr', ''), rate=rd.get('rate', ''))
+            self._pending_merge_rules = None
+        elif not self.merge_rules:
+            self._add_merge_rule_row()
 
-        ttk.Separator(self.results_frame, orient='horizontal').grid(row=r, column=0, columnspan=9, sticky='we', pady=4); r += 1
+        for i, rule in enumerate(self.merge_rules):
+            row = ttk.Frame(self.step4_right)
+            row.pack(fill='x', pady=1)
+            row.columnconfigure(2, weight=1)
+            rule['row_frame'] = row
 
-        if not show_final:
-            ttk.Label(self.results_frame,
-                      text="✏️ 编辑好后回到上方点「▶ 计算总成功率」",
-                      foreground='#92400e').grid(row=r, column=0, columnspan=9, sticky='w'); r += 1
+            expr_entry = ttk.Entry(row, textvariable=rule['expr_var'], width=24)
+            expr_entry.grid(row=0, column=0, padx=2, sticky='we')
+            rate_entry = ttk.Entry(row, textvariable=rule['rate_var'], width=10)
+            rate_entry.grid(row=0, column=1, padx=2, sticky='w')
+            rule['coverage_lbl'] = ttk.Label(row, text="", foreground='#555')
+            rule['coverage_lbl'].grid(row=0, column=2, padx=2, sticky='we')
+
+            del_btn = tk.Button(row, text="✕", width=2, relief='flat', bd=1,
+                                fg='#b91c1c', font=("", 9, "bold"),
+                                command=lambda idx=i: self._delete_merge_rule(idx))
+            del_btn.grid(row=0, column=3, padx=(4, 0))
+
+            rule['expr_var'].trace_add('write', lambda *_: (self._step4_refresh(), self._mark_dirty()))
+            rule['rate_var'].trace_add('write', lambda *_: (self._step4_refresh(), self._mark_dirty()))
+
+    def _step4_refresh(self):
+        if not self.atoms:
             return
+        n_vars = len(self.groups)
 
-        ttk.Button(self.results_frame, text="↩ 读取并重新计算总成功率",
-                   command=self._recalc_total).grid(row=r, column=0, columnspan=5, sticky='w'); r += 1
+        for i, rule in enumerate(self.merge_rules):
+            expr = rule['expr_var'].get().strip()
+            if not expr:
+                rule['coverage_lbl'].config(text="(空表达式)", foreground='#888')
+                continue
+            try:
+                ms = self._get_merge_mask_set(expr, n_vars)
+            except ValueError as e:
+                rule['coverage_lbl'].config(text=f"❌ {e}", foreground='#c00')
+                continue
+            masks_in_atoms = {a['mask'] for a in self.atoms if a['weight'] > 0}
+            actual_hit = ms & masks_in_atoms
+            covered_str = ', '.join(f"{m:0{n_vars}b}" for m in sorted(actual_hit))
+            total_prob = sum(a['prob'] for a in self.atoms if a['mask'] in actual_hit)
+            rule['coverage_lbl'].config(
+                text=f"[{covered_str}] Pr={total_prob*100:.2f}%",
+                foreground='#15803d' if actual_hit else '#b45309')
 
-        self.total_lbl = ttk.Label(self.results_frame, text="★ 加权总成功率 = 待计算",
-                                   font=("", 12, "bold"), foreground='#006')
-        self.total_lbl.grid(row=r, column=0, columnspan=9, sticky='w', pady=4); r += 1
+        all_covered = set()
+        for rule in self.merge_rules:
+            expr = rule['expr_var'].get().strip()
+            if not expr:
+                continue
+            try:
+                all_covered |= self._get_merge_mask_set(expr, n_vars)
+            except ValueError:
+                pass
+        masks_in_atoms = {a['mask'] for a in self.atoms if a['weight'] > 0}
+
+        for item in self._step4_left_widgets:
+            mask = item['mask']
+            is_cov = mask in all_covered and mask in masks_in_atoms
+            item['covered'] = is_cov
+            for child in item['frame'].winfo_children():
+                try:
+                    if isinstance(child, ttk.Button):
+                        child.config(state='normal')
+                    else:
+                        child.config(state='disabled' if is_cov else 'normal')
+                except tk.TclError:
+                    pass
 
         self._recalc_total()
+
+    def _step4_left_check_changed(self):
+        pass
+
+    def _step4_simplify_checked(self):
+        if not self.atoms:
+            messagebox.showinfo("提示", "请先计算")
+            return
+        n_vars = len(self.groups)
+        selected = set()
+        for item in self._step4_left_widgets:
+            if item['covered']:
+                continue
+            if item['var'].get():
+                selected.add(item['mask'])
+        if not selected:
+            messagebox.showinfo("提示", "请先在左侧勾选若干未覆盖的mask")
+            return
+        simplified = simplify_masks_to_expr(selected, n_vars)
+        empty_rule_idx = None
+        for i, rule in enumerate(self.merge_rules):
+            if not rule['expr_var'].get().strip():
+                empty_rule_idx = i
+                break
+        if empty_rule_idx is None:
+            self._add_merge_rule_row(expr=simplified, rate='')
+            self._render_step4(self.atoms, n_vars)
+        else:
+            self.merge_rules[empty_rule_idx]['expr_var'].set(simplified)
+        self._step4_refresh()
+
+    def _validate_merge_rules(self):
+        if not self.atoms:
+            return None, "请先运行计算"
+        n_vars = len(self.groups)
+        masks_in_atoms = {a['mask'] for a in self.atoms if a['weight'] > 0}
+
+        rule_masks = []
+        all_covered = set()
+        errors = []
+        for i, rule in enumerate(self.merge_rules):
+            expr = rule['expr_var'].get().strip()
+            rate_txt = rule['rate_var'].get().strip()
+            if not expr:
+                errors.append(f"规则 {i+1}: 表达式为空")
+                continue
+            try:
+                ms = self._get_merge_mask_set(expr, n_vars)
+            except ValueError as e:
+                errors.append(f"规则 {i+1}: {e}")
+                continue
+            overlap = ms & all_covered
+            if overlap:
+                overlapped = [f"{m:0{n_vars}b}" for m in sorted(overlap)]
+                errors.append(f"规则 {i+1} 与已有规则覆盖冲突: {', '.join(overlapped)}")
+            if not rate_txt:
+                errors.append(f"规则 {i+1}: 成功率为空")
+                continue
+            try:
+                rate = float(rate_txt)
+            except ValueError:
+                errors.append(f"规则 {i+1}: 成功率 '{rate_txt}' 不是数字")
+                continue
+            rule_masks.append({'masks': ms, 'rate': rate, 'idx': i})
+            all_covered |= ms
+
+        uncovered = masks_in_atoms - all_covered
+        return (rule_masks, uncovered, errors)
+
+    def _recalc_total(self):
+        if self.atoms is None:
+            return
+        result = self._validate_merge_rules()
+        if result is None:
+            return
+        rule_masks, uncovered, errors = result
+        n_vars = len(self.groups)
+
+        if errors:
+            self.step4_total_lbl.config(text="❌ " + "; ".join(errors), foreground='#c00')
+            return
+
+        mask_to_rate = {}
+        for rm in rule_masks:
+            for m in rm['masks']:
+                mask_to_rate[m] = rm['rate']
+
+        if uncovered:
+            desc = ', '.join(f"{m:0{n_vars}b}" for m in sorted(uncovered))
+            self.step4_total_lbl.config(
+                text=f"⚠ 未覆盖: {desc}  |  (覆盖率不足，未计入这些mask)",
+                foreground='#b45309')
+
+        total = 0.0
+        for a in self.atoms:
+            if a['weight'] == 0:
+                continue
+            rate = mask_to_rate.get(a['mask'])
+            if rate is None:
+                continue
+            total += a['prob'] * rate
+
+        all_cov = not uncovered
+        if all_cov:
+            self.step4_total_lbl.config(
+                text=f"★ 加权总成功率 = {total:.4f}%", foreground='#006')
+        else:
+            self.step4_total_lbl.config(
+                text=f"★ 加权总成功率 (已覆盖部分) = {total:.4f}%   ⚠ 仍有未覆盖mask",
+                foreground='#b45309')
+
+    # ── 渲染结果 ──
+    def _delete_merge_rule(self, idx):
+        if len(self.merge_rules) <= 1:
+            messagebox.showinfo("提示", "至少保留一条规则")
+            return
+        self.merge_rules.pop(idx)
+        if self.atoms:
+            self._render_step4(self.atoms, len(self.groups))
+        self._step4_refresh()
+
+    def _show_opponent_splits(self):
+        win = tk.Toplevel(self.root)
+        win.title("📊 对手花色张数分布表")
+        win.geometry("640x560")
+        win.transient(self.root)
+        win.grab_set()
+
+        intro = ttk.Label(win,
+                          text="在桥牌中，若你方（N+S）在某花色共有 N 张，则对手（E+W）有 (13−N) 张。\n"
+                               "下表按分布整齐度排序（差值从小到大：4-4 排在 3-5 之前）。\n"
+                               "右列累积概率 = “不坏于该分布”的概率，覆盖你方持牌 2~9 张（对手缺张 11~4 张）。",
+                          justify='left', wraplength=600, font=("", 9))
+        intro.pack(padx=10, pady=(10, 6), anchor='w')
+
+        calc_frame = ttk.Frame(win)
+        calc_frame.pack(padx=10, pady=4, fill='x')
+        ttk.Label(calc_frame, text="💡 快速查我方持牌").pack(side='left')
+        self.split_var = tk.IntVar(value=8)
+        ttk.Spinbox(calc_frame, from_=2, to=10, width=4,
+                    textvariable=self.split_var, command=self._split_refresh,
+                    exportselection=False).pack(side='left', padx=6)
+        ttk.Button(calc_frame, text="显示该张数", command=self._split_refresh).pack(side='left', padx=4)
+        self.split_detail_lbl = ttk.Label(calc_frame, text="")
+        self.split_detail_lbl.pack(side='left', padx=10)
+
+        cols = ('own', 'missing', 'dist', 'prob', 'cum')
+        tree = ttk.Treeview(win, columns=cols, show='headings', height=22)
+        tree.pack(padx=10, pady=6, fill='both', expand=True)
+        tree.heading('own', text='我方持牌')
+        tree.heading('missing', text='对手缺张')
+        tree.heading('dist', text='东-西分布 (整齐→悬殊)')
+        tree.heading('prob', text='该分布概率')
+        tree.heading('cum', text='不坏于此 (≥该整齐度)')
+        tree.column('own', width=90, anchor='center')
+        tree.column('missing', width=90, anchor='center')
+        tree.column('dist', width=110, anchor='center')
+        tree.column('prob', width=120, anchor='e')
+        tree.column('cum', width=120, anchor='e')
+        tree.configure(selectmode='browse')
+
+        def _copy_row_or_all(evt=None):
+            sel = tree.selection()
+            if sel:
+                vals = tree.item(sel[0], 'values')
+                self.root.clipboard_clear()
+                self.root.clipboard_append('\t'.join(vals))
+            else:
+                lines = ['我方持牌\t对手缺张\t分布\t概率\t不坏于此']
+                for item in tree.get_children():
+                    vals = tree.item(item, 'values')
+                    if vals and vals[0]:
+                        lines.append('\t'.join(vals))
+                self.root.clipboard_clear()
+                self.root.clipboard_append('\n'.join(lines))
+
+        tree.bind('<Double-1>', _copy_row_or_all)
+        tree.bind('<Return>', _copy_row_or_all)
+        tree.bind('<Control-c>', _copy_row_or_all)
+
+        btn_row = ttk.Frame(win)
+        btn_row.pack(padx=10, pady=(2, 4), fill='x')
+        ttk.Button(btn_row, text="📋 复制选中行 (双击/回车)",
+                   command=_copy_row_or_all).pack(side='left', padx=2)
+        ttk.Button(btn_row, text="📋 复制全部 (TSV，可粘Excel)",
+                   command=_copy_row_or_all).pack(side='left', padx=2)
+        ttk.Label(btn_row, text="提示：选中一行后回车复制；没选中行时复制整张表。",
+                  foreground='#888', font=("", 8, "italic")).pack(side='right')
+
+        scroll = ttk.Scrollbar(win, orient='vertical', command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        scroll.place(relx=1.0, y=0, rely=1, anchor='ne', height=430)
+
+        import math as _math
+        C26_13 = _math.comb(26, 13)
+
+        def split_prob(missing, a):
+            b = missing - a
+            if a < 0 or b < 0:
+                return 0.0
+            if a == b:
+                return _math.comb(missing, a) * _math.comb(26 - missing, 13 - a) / C26_13
+            return 2 * _math.comb(missing, a) * _math.comb(26 - missing, 13 - a) / C26_13
+
+        for item in tree.get_children():
+            tree.delete(item)
+
+        for missing in range(2, 9):
+            own = 13 - missing
+            rows = []
+            for a in range(missing // 2 + 1):
+                b = missing - a
+                rows.append((a, b, split_prob(missing, a)))
+            rows.sort(key=lambda x: abs(x[0] - x[1]))
+            cum = 0.0
+            for i, (a, b, p) in enumerate(rows):
+                cum += p
+                prob_pct = p * 100
+                cum_pct = cum * 100
+                if i == 0:
+                    tree.insert('', 'end', values=(
+                        f"{own} 张", f"{missing} 张",
+                        f"{a}-{b}",
+                        f"{prob_pct:.2f}%",
+                        f"≥{a}-{b}: {cum_pct:.2f}%",
+                    ))
+                else:
+                    tree.insert('', 'end', values=(
+                        "", "",
+                        f"{a}-{b}",
+                        f"{prob_pct:.2f}%",
+                        f"≥{a}-{b}: {cum_pct:.2f}%",
+                    ))
+
+            tree.insert('', 'end', values=("", "", "", "", ""))
+
+        for item in tree.get_children():
+            tree.item(item, tags=())
+        tree.tag_configure('highlight', background='#fff7ed')
+
+        note = ttk.Label(win,
+                         text="注：概率来自超几何分布公式 C(missing,a)·C(26−missing,13−a)/C(26,13)，对称分布已合并方向（如 3-2 含 2-3）。",
+                         foreground='#666', font=("", 8, "italic"))
+        note.pack(padx=10, pady=(0, 6), anchor='w')
+
+        self._split_tree = tree
+        self._split_c26_13 = C26_13
+        self._split_refresh()
+
+    def _split_refresh(self):
+        if not hasattr(self, '_split_tree'):
+            return
+        own = self.split_var.get()
+        if own < 4 or own > 12:
+            return
+        missing = 13 - own
+        tree = self._split_tree
+        tree.selection_remove(tree.selection())
+        for item in tree.get_children():
+            vals = tree.item(item, 'values')
+            if vals and str(vals[0]).startswith(f"{own}"):
+                tree.see(item)
+                tree.selection_set(item)
+                break
+        self.split_detail_lbl.config(
+            text=f"▶ 你方 {own} 张 → 对手 {missing} 张。最可能分布：{missing // 2 + missing % 2}-{missing // 2}",
+            foreground='#006')
 
     def _show_samples(self, mask):
         samples = self.mask_samples.get(mask, [])
@@ -1245,7 +2028,7 @@ class BridgeApp:
             merged[key] = merged.get(key, 0) + w
             total_w += w
 
-        top5 = sorted(merged.items(), key=lambda x: -x[1])[:5]
+        top5 = sorted(merged.items(), key=lambda x: -x[1])[:self.sample_count]
 
         win = tk.Toplevel(self.root)
         win.title(f"大牌示例 — mask={mask:0{len(self.groups or [])}b}")
@@ -1273,25 +2056,6 @@ class BridgeApp:
                 lbl.grid(row=sample_row, column=s + 1, padx=8, sticky='w')
 
         ttk.Button(win, text="关闭", command=win.destroy).pack(pady=8)
-
-    # ── 从entry读取成功率并重新计算 ──
-    def _recalc_total(self):
-        if self.atoms is None:
-            return
-        entry_map = {ae['mask']: ae['entry'] for ae in self.atomic_entries}
-        total = 0.0
-        for a in self.atoms:
-            if a['weight'] == 0:
-                continue
-            try:
-                val = float(entry_map[a['mask']].get())
-            except (KeyError, ValueError):
-                self.total_lbl.config(text=f"★ 加权总成功率 = 错误: mask={a['mask']} 成功率无效",
-                                      foreground='#c00')
-                return
-            total += a['prob'] * val
-        if self.total_lbl:
-            self.total_lbl.config(text=f"★ 加权总成功率 = {total:.4f}%", foreground='#006')
 
 
 if __name__ == "__main__":
