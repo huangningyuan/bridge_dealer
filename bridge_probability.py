@@ -399,13 +399,13 @@ class BridgeApp:
                         must_hcp += hcp_of(gw['suit_vars'][si][ri]['cid'])
             lbl = self.group_hcp_labels[i]
             if target is None:
-                lbl.config(text=f"must HCP={must_hcp}")
+                lbl.config(text=f"已选大牌点={must_hcp}")
             elif must_hcp > target:
-                lbl.config(text=f"must HCP={must_hcp} > {target} 超限!", foreground='#b91c1c')
+                lbl.config(text=f"已选大牌点={must_hcp} > {target} 超限!", foreground='#b91c1c')
             elif must_hcp == target:
-                lbl.config(text=f"must HCP={must_hcp} = {target}", foreground='#15803d')
+                lbl.config(text=f"已选大牌点={must_hcp} = {target}", foreground='#15803d')
             else:
-                lbl.config(text=f"must HCP={must_hcp} / {target}", foreground='#555')
+                lbl.config(text=f"已选大牌点={must_hcp} / {target}", foreground='#555')
 
     def _validate_and_enumerate(self):
         if len(self.excluded) != 13:
