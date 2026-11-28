@@ -674,8 +674,7 @@ class BridgeApp:
         self._mark_dirty()
 
     def _clear_excl(self):
-        for cid in list(self.excluded):
-            self._toggle_excl(cid)
+        self._clear_all()
 
     # ── Step 2: 基本约束 ──
     def _build_constraints(self):
@@ -1176,7 +1175,7 @@ class BridgeApp:
         results = enumerate_all(self.excluded, shape, hcp, ace_min, ace_max)
         return results
 
-    def _open_samples_window(self, title, matched, total_w, total_B, hit_union, extra_text=""):
+    def _render_samples(self, title, matched, total_w, total_B, hit_union, extra_text=""):
         if not matched:
             messagebox.showinfo("样例", "没有满足条件的大牌组合")
             return
@@ -1191,36 +1190,55 @@ class BridgeApp:
             key = frozenset(key_cards)
             merged[key] = merged.get(key, 0) + w
 
-        top5 = sorted(merged.items(), key=lambda x: -x[1])[:self.sample_count]
-        pr = (total_w / total_B * 100) if total_B else 0
+        topN = sorted(merged.items(), key=lambda x: -x[1])[:self.sample_count]
         my_shape = [int(e.get()) for e in self.shape_entries]
 
         win = tk.Toplevel(self.root)
         win.title(title)
-        win.geometry("760x360")
+        win.geometry("")
+        win.minsize(700, 400)
 
         row_f = ttk.Frame(win)
-        row_f.pack(fill='both', expand=True, padx=8, pady=8)
+        row_f.pack(fill='both', expand=True, padx=20, pady=20)
 
-        header = f"命中组合 {len(matched):,} 种  (合并10后 {len(merged):,} 种)  " \
+        pr = (total_w / total_B * 100) if total_B else 0
+        header = f"共 {len(merged):,}({len(matched):,}) 种组合  " \
                  f"权重 {total_w:,}  在 |B|={total_B:,} 中占 {pr:.4f}%"
         if extra_text:
             header += "   " + extra_text
-        ttk.Label(row_f, text=header, font=("", 10, "bold")).grid(
-            row=0, column=0, columnspan=8, sticky='w', pady=(0, 6))
+        ttk.Label(row_f, text=header, font=("", 16, "bold"), foreground='#064').grid(
+            row=0, column=0, columnspan=8, sticky='w', pady=(0, 12))
 
-        headers = ["#", "♠", "♥", "♦", "♣"]
-        for ci, h in enumerate(headers):
-            c = '#000' if h in ('♠', '♣') else '#cc0000' if h in ('♥', '♦') else '#333'
-            ttk.Label(row_f, text=h, foreground=c, font=("", 10, "bold")).grid(row=1, column=ci, padx=8, sticky='w')
+        ttk.Label(row_f, text="牌型:", font=("", 14, "bold")).grid(row=1, column=0, padx=8, sticky='w')
+        for s in range(4):
+            tk.Label(row_f, text=f"{SUITS[s]}{my_shape[s]}", fg=SUIT_COLORS[s],
+                     font=("", 18, "bold")).grid(row=1, column=s + 1, padx=8, sticky='')
 
-        for idx, (key_cards, w_sum) in enumerate(top5):
+        for idx, (cards_fs, w_sum) in enumerate(topN):
             sample_row = 2 + idx
-            ttk.Label(row_f, text=str(idx + 1), width=3).grid(row=sample_row, column=0, padx=4, sticky='w')
+            ttk.Label(row_f, text=str(idx + 1), width=3, font=("", 14)).grid(row=sample_row, column=0, padx=4, sticky='w')
             for s in range(4):
-                text = format_suit_display(key_cards, s, my_shape[s], hit_union)
-                lbl = tk.Label(row_f, text=text, fg=SUIT_COLORS[s], font=("Consolas", 10, "bold"))
-                lbl.grid(row=sample_row, column=s + 1, padx=8, sticky='w')
+                text = format_suit_display(cards_fs, s, my_shape[s], hit_union)
+                tk.Label(row_f, text=text, fg=SUIT_COLORS[s], font=("Consolas", 26, "bold")).grid(
+                    row=sample_row, column=s + 1, padx=8, pady=6, sticky='')
+
+        bottom_row = 2 + len(topN)
+        excluded_by_suit = []
+        for s in range(4):
+            cards = sorted([cid for cid in self.excluded if suit_of(cid) == s], key=lambda c: rank_of(c))
+            excluded_by_suit.append(cards)
+
+        sep_row = bottom_row
+        ttk.Separator(row_f, orient='horizontal').grid(
+            row=sep_row, column=0, columnspan=5, sticky='ew', pady=(12, 8))
+
+        my_row = sep_row + 1
+        ttk.Label(row_f, text="我方:", font=("", 14, "bold")).grid(
+            row=my_row, column=0, padx=8, sticky='w')
+        for s in range(4):
+            text = ' '.join(RANK_LABELS[rank_of(cid)] for cid in excluded_by_suit[s]) if excluded_by_suit[s] else '—'
+            tk.Label(row_f, text=text, fg=SUIT_COLORS[s], font=("Consolas", 20, "bold")).grid(
+                row=my_row, column=s + 1, padx=8, sticky='')
 
         ttk.Button(win, text="关闭", command=win.destroy).pack(pady=8)
 
@@ -1254,8 +1272,8 @@ class BridgeApp:
         must_hcp = sum(hcp_of(c) for c in must_have)
         total_B = sum(w for _, w in results)
         hit_union = frozenset(must_have | avoid)
-        self._open_samples_window(f"G{idx+1} 大牌样例", matched, total_w, total_B, hit_union,
-                                   extra_text=f"must HCP={must_hcp}")
+        self._render_samples(f"G{idx+1} 大牌样例", matched, total_w, total_B, hit_union,
+                             extra_text=f"must HCP={must_hcp}")
 
     def _show_else_samples(self):
         results = self._validate_and_enumerate()
@@ -1293,8 +1311,8 @@ class BridgeApp:
         all_hit = frozenset()
         for mh, av in group_constraints:
             all_hit |= mh | av
-        self._open_samples_window("未命中任何组 — 大牌样例", matched, total_w, total_B, all_hit,
-                                   extra_text=f"(一个关心组都没命中)")
+        self._render_samples("未命中任何组 — 大牌样例", matched, total_w, total_B, all_hit,
+                             extra_text=f"(一个关心组都没命中)")
 
     # ── 动作 & 结果 ──
     def _build_actions(self):
@@ -1591,6 +1609,10 @@ class BridgeApp:
         self.sample_count_entry.insert(0, '10')
         self.merge_rules = []
         self._refresh_group_buttons()
+        if hasattr(self, 'step4_left'):
+            self._render_step4([], 0)
+        self.step4_total_lbl.config(text="★ 加权总成功率 = 待计算")
+        self._mark_dirty()
 
     def _bind_auto_save(self):
         for e in self.shape_entries:
@@ -2407,65 +2429,10 @@ class BridgeApp:
             messagebox.showinfo("样例", "没有大牌组合样例")
             return
 
-        merged = {}
-        for cards_fs, w in matched:
-            key_cards = set()
-            for cid in cards_fs:
-                if rank_of(cid) == TEN_RANK and cid not in hit_union:
-                    continue
-                key_cards.add(cid)
-            key = frozenset(key_cards)
-            merged[key] = merged.get(key, 0) + w
-
-        topN = sorted(merged.items(), key=lambda x: -x[1])[:self.sample_count]
-        my_shape = [int(e.get()) for e in self.shape_entries]
-
-        win = tk.Toplevel(self.root)
-        win.title(f"大牌示例 — {title_suffix}" if title_suffix else "大牌示例")
-        win.geometry("")
-        win.minsize(700, 400)
-
-        row_f = ttk.Frame(win)
-        row_f.pack(fill='both', expand=True, padx=20, pady=20)
-
         total_B = sum(ww for ml in self.mask_samples.values() for _, ww in ml)
-        ttk.Label(row_f,
-                  text=f"覆盖 {len(masks)} 个mask   共 {len(matched):,} 种大牌组合  (合并10后 {len(merged):,} 种)"
-                       f"  权重 {total_w:,}  在 |B|={total_B:,} 中占 {total_w/total_B*100:.4f}%",
-                  font=("", 16, "bold"), foreground='#064').grid(row=0, column=0, columnspan=8, sticky='w', pady=(0, 12))
-
-        ttk.Label(row_f, text="牌型:", font=("", 14, "bold")).grid(row=1, column=0, padx=8, sticky='w')
-        for s in range(4):
-            tk.Label(row_f, text=f"{SUITS[s]}{my_shape[s]}", fg=SUIT_COLORS[s],
-                     font=("", 18, "bold")).grid(row=1, column=s + 1, padx=8, sticky='')
-
-        for idx, (cards_fs, w_sum) in enumerate(topN):
-            sample_row = 2 + idx
-            ttk.Label(row_f, text=str(idx + 1), width=3, font=("", 14)).grid(row=sample_row, column=0, padx=4, sticky='w')
-            for s in range(4):
-                text = format_suit_display(cards_fs, s, my_shape[s], hit_union)
-                tk.Label(row_f, text=text, fg=SUIT_COLORS[s], font=("Consolas", 26, "bold")).grid(
-                    row=sample_row, column=s + 1, padx=8, pady=6, sticky='')
-
-        bottom_row = 2 + len(topN)
-        excluded_by_suit = []
-        for s in range(4):
-            cards = sorted([cid for cid in self.excluded if suit_of(cid) == s], key=lambda c: rank_of(c))
-            excluded_by_suit.append(cards)
-
-        sep_row = bottom_row
-        ttk.Separator(row_f, orient='horizontal').grid(
-            row=sep_row, column=0, columnspan=5, sticky='ew', pady=(12, 8))
-
-        my_row = sep_row + 1
-        ttk.Label(row_f, text="我方:", font=("", 14, "bold")).grid(
-            row=my_row, column=0, padx=8, sticky='w')
-        for s in range(4):
-            text = ' '.join(RANK_LABELS[rank_of(cid)] for cid in excluded_by_suit[s]) if excluded_by_suit[s] else '—'
-            tk.Label(row_f, text=text, fg=SUIT_COLORS[s], font=("Consolas", 20, "bold")).grid(
-                row=my_row, column=s + 1, padx=8, sticky='')
-
-        ttk.Button(win, text="关闭", command=win.destroy).pack(pady=8)
+        title = f"大牌示例 — {title_suffix}" if title_suffix else "大牌示例"
+        extra = f"覆盖 {len(masks)} 个mask"
+        self._render_samples(title, matched, total_w, total_B, hit_union, extra_text=extra)
 
 
 if __name__ == "__main__":
