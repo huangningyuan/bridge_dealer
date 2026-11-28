@@ -22,7 +22,7 @@ from bridge_logic import (
     simplify_masks_to_expr,
 )
 from bridge_dist import (
-    _OPP_SPLIT_TABLE, _bridge_exact_dist, _bridge_not_worse,
+    _OPP_SPLIT_TABLE, exact_dist, not_worse,
     _safe_eval_expr, _SAFE_MATH_FUNCS, _suit_counts,
 )
 
@@ -786,7 +786,7 @@ class BridgeApp:
                             's_diamonds': _suits[2], 's_clubs': _suits[3],
                             'so_spades': 13 - _suits[0], 'so_hearts': 13 - _suits[1],
                             'so_diamonds': 13 - _suits[2], 'so_clubs': 13 - _suits[3],
-                            'exact_dist': _bridge_exact_dist, 'not_worse': _bridge_not_worse,
+                            'exact_dist': exact_dist, 'not_worse': not_worse,
                         }
 
                     def _do_eval(show_close=False):
