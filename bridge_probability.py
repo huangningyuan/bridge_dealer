@@ -86,6 +86,7 @@ class BridgeApp:
         self._dirty = False
         self._auto_save_job = None
         self.merge_rules = []
+        self.sample_rates = {}
 
         self._build_excluded()
         self._build_constraints()
@@ -723,6 +724,7 @@ class BridgeApp:
             ttk.Label(row_f, text="占比", font=("", 12, "bold")).grid(row=1, column=8, padx=8, sticky='')
 
         rate_vars = []
+        saved_map = self.sample_rates.get(mask_for_step4, {}) if is_step4 else {}
         for idx, (cards_fs, w_sum) in enumerate(topN):
             sample_row = 2 + idx
             ttk.Label(row_f, text=str(idx + 1), width=3, font=("", 14)).grid(row=sample_row, column=0, padx=4, sticky='w')
@@ -732,8 +734,10 @@ class BridgeApp:
                     row=sample_row, column=s + 1, padx=8, pady=6, sticky='')
             if is_step4:
                 ttk.Label(row_f, text=f"{w_sum:,}", font=("", 12)).grid(row=sample_row, column=5, padx=8, sticky='')
-                rv = tk.StringVar(value='100')
-                rate_vars.append(rv)
+                ckey = ','.join(sorted(card_text(c) for c in cards_fs))
+                default_rate = saved_map.get(ckey, '100')
+                rv = tk.StringVar(value=default_rate)
+                rate_vars.append((rv, cards_fs))
                 e = ttk.Entry(row_f, textvariable=rv, width=8)
                 e.grid(row=sample_row, column=6, padx=8, sticky='')
                 row_pct = w_sum / total_w * 100 if total_w else 0
@@ -858,25 +862,30 @@ class BridgeApp:
             def calc_and_write():
                 nonlocal total_w
                 twr = 0.0
-                for i, ((_fs, w_sum), rv) in enumerate(zip(topN, rate_vars)):
+                new_map = {}
+                for i, ((_fs, w_sum), (rv, cards_fs)) in enumerate(zip(topN, rate_vars)):
                     try:
                         r = float(rv.get())
                     except ValueError:
                         messagebox.showerror("错误", f"第 {i + 1} 行成功率不是有效数字")
                         return
                     twr += w_sum * r
+                    ckey = ','.join(sorted(card_text(c) for c in cards_fs))
+                    new_map[ckey] = rv.get().strip()
                 if total_w <= 0:
                     messagebox.showwarning("提示", "权重和为 0")
                     return
+                self.sample_rates[mask_for_step4] = new_map
                 avg = twr / total_w
                 target_rate_str = f"{avg:.4f}"
-                ok = self._write_mask_rate_into_rule(mask_for_step4, target_rate_str, n_vars)
+                ok, created = self._write_mask_rate_into_rule(mask_for_step4, target_rate_str, n_vars)
                 if ok:
-                    result_lbl.config(text=f"✓ 加权平均 = {avg:.4f}%  已写入右侧规则")
+                    verb = "新建" if created else "替换"
+                    result_lbl.config(text=f"✓ 加权平均 = {avg:.4f}%  已{verb}右侧规则 + 已保存样例成功率")
                     self._step4_refresh()
                     self._mark_dirty()
                 else:
-                    result_lbl.config(text=f"⚠ 加权平均 = {avg:.4f}%  （未覆盖任何规则，未写入）",
+                    result_lbl.config(text=f"⚠ 加权平均 = {avg:.4f}%  （写入失败）",
                                       foreground='#b45309')
 
             ttk.Button(row_f, text="✓ 计算加权平均并写入右侧",
@@ -1122,6 +1131,7 @@ class BridgeApp:
             'sample_count': self.sample_count,
             'atomic_rates': atomic_rates,
             'merge_rules': merge_rules_data,
+            'sample_rates': {str(k): v for k, v in self.sample_rates.items()},
         }
 
     @staticmethod
@@ -1212,6 +1222,7 @@ class BridgeApp:
         self._refresh_group_buttons()
         self._update_shape_sum()
         self._check_target_rollback()
+        self.sample_rates = {int(k): v for k, v in data.get('sample_rates', {}).items()}
         self._dirty = False
 
         if self._pending_merge_rules:
@@ -1250,6 +1261,7 @@ class BridgeApp:
         self.sample_count_entry.delete(0, 'end')
         self.sample_count_entry.insert(0, '10')
         self.merge_rules = []
+        self.sample_rates = {}
         self._refresh_group_buttons()
         if hasattr(self, 'step4_left'):
             self._render_step4([], 0)
@@ -2057,8 +2069,17 @@ class BridgeApp:
                 continue
             if mask in ms:
                 rule['rate_var'].set(rate_str)
-                return True
-        return False
+                return True, False
+
+        try:
+            expr = simplify_masks_to_expr({mask}, n_vars)
+        except Exception:
+            return False, False
+        if not expr:
+            return False, False
+        rule = self._add_merge_rule_row(expr=expr, rate=rate_str)
+        self._render_step4(self.atoms, n_vars)
+        return True, True
 
     def _show_samples(self, mask):
         self._show_samples_from_masks({mask}, title_suffix=f"mask={mask:0{len(self.groups or [])}b}")

@@ -34,9 +34,10 @@ _OPP_SPLIT_TABLE = {
 }
 
 
-def _bridge_exact_dist(s_out, a):
+def exact_dist(s_out, a):
     """对手在外 s_out 张, 分布为 a-(s_out-a) 的合并方向概率 [0,1]
-    a 自动规范化: exact_dist(6,3)=exact_dist(6,3)≈35.53%, exact_dist(6,2)=exact_dist(6,4)≈48.45%"""
+    a 自动规范化: exact_dist(6,2)=exact_dist(6,4)≈48.45%
+    短名: e_d"""
     s_out = int(s_out)
     a = int(a)
     if s_out < 0 or s_out > 13:
@@ -47,9 +48,10 @@ def _bridge_exact_dist(s_out, a):
     return _OPP_SPLIT_TABLE[s_out].get(a, 0.0)
 
 
-def _bridge_not_worse(s_out, a):
+def not_worse(s_out, a):
     """不坏于分布: 双边概率 cum over a' ≤ min(a, s_out-a) 的概率 [0,1]
-    例: not_worse(6,3) ≈ 100% (已覆盖所有); not_worse(6,2) ≈ 0-6+1-5+2-4 = 64.37%"""
+    例: not_worse(6,2) ≈ 0-6+1-5+2-4 = 64.37%
+    短名: n_w"""
     s_out = int(s_out)
     a = int(a)
     if s_out < 0 or s_out > 13:
@@ -61,6 +63,13 @@ def _bridge_not_worse(s_out, a):
     a = min(a, s_out - a)
     row = _OPP_SPLIT_TABLE[s_out]
     return sum(row[i] for i in row if i <= a)
+
+
+# 把分布函数及其短名别名注册到安全数学函数表里, 供公式计算器直接使用
+_SAFE_MATH_FUNCS['exact_dist'] = exact_dist
+_SAFE_MATH_FUNCS['e_d'] = exact_dist
+_SAFE_MATH_FUNCS['not_worse'] = not_worse
+_SAFE_MATH_FUNCS['n_w'] = not_worse
 
 
 def _safe_eval_expr(expr, variables=None):
