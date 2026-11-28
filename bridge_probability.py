@@ -26,6 +26,8 @@ from bridge_dist import (
     _safe_eval_expr, _SAFE_MATH_FUNCS, _suit_counts,
 )
 
+from itertools import combinations
+
 if getattr(sys, 'frozen', False):
     _APP_DIR = Path(sys.executable).parent
     HANDS_DIR = _APP_DIR / "hands"
@@ -33,6 +35,35 @@ else:
     _APP_DIR = Path(__file__).parent
     HANDS_DIR = _APP_DIR / "dist" / "hands"
 DEFAULT_SAVE = HANDS_DIR / "default.json"
+
+
+def exact_k(m, k, probs):
+    """m 个独立事件中恰好 k 个发生的概率；probs 为长度 m 的概率列表。"""
+    if isinstance(probs, str):
+        raise TypeError("probs 必须是列表/元组，不是字符串")
+    m, k = int(m), int(k)
+    if k < 0 or k > m:
+        return 0.0
+    if m != len(probs):
+        raise ValueError(f"m={m} 与 len(probs)={len(probs)} 不一致")
+    total = 0.0
+    for picked in combinations(range(m), k):
+        p = 1.0
+        picked_set = set(picked)
+        for i in range(m):
+            pi = float(probs[i])
+            p *= pi if i in picked_set else (1.0 - pi)
+        total += p
+    return total
+
+
+def cum_k(m, k, probs):
+    """m 个独立事件中至少 k 个发生的概率。"""
+    if k < 0:
+        return 1.0
+    if k > m:
+        return 0.0
+    return sum(exact_k(m, j, probs) for j in range(k, m + 1))
 
 
 class BridgeApp:
@@ -759,6 +790,10 @@ class BridgeApp:
                         f"  例: exact_dist(6,3)≈35.53% (3-3), exact_dist(6,2)≈48.45% (2-4/4-2)\n"
                         f"      not_worse(6,2)≈83.98% (cum 2-4+3-3, 至少像2-4一样平均)\n"
                         f"常用函数: sqrt, log, comb, fact, abs, min, max, sum, pi, e\n"
+            f"独立事件: exact_k(m, n, [p1,p2,...]) 恰好 n 个发生\n"
+            f"          cum_k(m, n, [p1,p2,...])  至少 n 个发生\n"
+                        f"独立事件: exact_k(m, n, [p1,p2,...]) 恰好 n 个发生\n"
+                        f"          cum_k(m, n, [p1,p2,...])  至少 n 个发生\n"
                         f"结果应为 [0,1]，自动 ×100 填入成功率"
                     )
                     btn_bar = ttk.Frame(calc_win)
@@ -768,10 +803,6 @@ class BridgeApp:
                     ttk.Label(calc_win, text=vars_hint, justify='left',
                               foreground='#555').pack(side='top', fill='x', padx=14, pady=(12, 6))
                     ttk.Label(calc_win, text="公式 (回车换行, Ctrl+Enter 提交):", font=("", 11, "bold")).pack(side='top', anchor='w', padx=14)
-                    try:
-                        _init_f01 = f"{float(_rv.get()) / 100:.6g}"
-                    except ValueError:
-                        _init_f01 = "1.0"
                     text_frame = ttk.Frame(calc_win)
                     text_frame.pack(fill='both', expand=True, padx=14, pady=(0, 4))
                     text_widget = tk.Text(text_frame, height=8, font=("Consolas", 13),
@@ -780,7 +811,6 @@ class BridgeApp:
                     text_vsb = ttk.Scrollbar(text_frame, orient='vertical', command=text_widget.yview)
                     text_vsb.pack(side='right', fill='y')
                     text_widget.configure(yscrollcommand=text_vsb.set)
-                    text_widget.insert('1.0', _init_f01)
                     text_widget.focus_set()
 
                     def _build_vmap():
@@ -795,6 +825,7 @@ class BridgeApp:
                             'so_spades': 13 - _suits[0], 'so_hearts': 13 - _suits[1],
                             'so_diamonds': 13 - _suits[2], 'so_clubs': 13 - _suits[3],
                             'exact_dist': exact_dist, 'not_worse': not_worse,
+                            'exact_k': exact_k, 'cum_k': cum_k,
                         }
 
                     def _get_expr():
@@ -1640,6 +1671,9 @@ class BridgeApp:
             rule['expr_var'].trace_add('write', lambda *_: (self._step4_refresh(), self._mark_dirty()))
             rule['rate_var'].trace_add('write', lambda *_: (self._step4_refresh(), self._mark_dirty()))
 
+        self.step4_right.update_idletasks()
+        self._step4_right_canvas.yview_moveto(1.0)
+
     def _step4_refresh(self):
         if not self.atoms:
             return
@@ -1725,6 +1759,8 @@ class BridgeApp:
             f"  例: exact_dist(6,3)≈35.53% (3-3), exact_dist(6,2)≈48.45% (2-4/4-2)\n"
             f"      not_worse(6,2)≈83.98% (cum 2-4+3-3)\n"
             f"常用函数: sqrt, log, comb, fact, abs, min, max, sum, pi, e\n"
+            f"独立事件: exact_k(m, n, [p1,p2,...]) 恰好 n 个发生\n"
+            f"          cum_k(m, n, [p1,p2,...])  至少 n 个发生\n"
             f"结果应为 [0,1]，自动 ×100 填入成功率"
         )
 
@@ -1736,11 +1772,6 @@ class BridgeApp:
                   foreground='#555').pack(side='top', fill='x', padx=14, pady=(12, 6))
         ttk.Label(calc_win, text="公式 (回车换行, Ctrl+Enter 提交):", font=("", 11, "bold")).pack(side='top', anchor='w', padx=14)
 
-        try:
-            _init_f01 = f"{float(rate_var.get()) / 100:.6g}"
-        except ValueError:
-            _init_f01 = "1.0"
-
         text_frame = ttk.Frame(calc_win)
         text_frame.pack(fill='both', expand=True, padx=14, pady=(0, 4))
         text_widget = tk.Text(text_frame, height=8, font=("Consolas", 13),
@@ -1749,7 +1780,6 @@ class BridgeApp:
         text_vsb = ttk.Scrollbar(text_frame, orient='vertical', command=text_widget.yview)
         text_vsb.pack(side='right', fill='y')
         text_widget.configure(yscrollcommand=text_vsb.set)
-        text_widget.insert('1.0', _init_f01)
         text_widget.focus_set()
 
         def _build_vmap():
