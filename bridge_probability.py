@@ -2422,12 +2422,11 @@ class BridgeApp:
 
         win = tk.Toplevel(self.root)
         win.title(f"大牌示例 — {title_suffix}" if title_suffix else "大牌示例")
-        win.geometry("1600x900")
+        win.geometry("")
+        win.minsize(700, 400)
 
         row_f = ttk.Frame(win)
         row_f.pack(fill='both', expand=True, padx=20, pady=20)
-        for s in range(1, 5):
-            row_f.columnconfigure(s, uniform='suit', weight=1)
 
         total_B = sum(ww for ml in self.mask_samples.values() for _, ww in ml)
         ttk.Label(row_f,
