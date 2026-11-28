@@ -1842,7 +1842,8 @@ class BridgeApp:
 
         hidden_count = 0
         row_idx = 1
-        for a in atoms:
+        sorted_atoms = sorted(atoms, key=lambda a: a['prob'], reverse=True)
+        for a in sorted_atoms:
             if a['weight'] == 0:
                 hidden_count += 1
                 continue
