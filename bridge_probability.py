@@ -798,7 +798,10 @@ class BridgeApp:
                         }
 
                     def _get_expr():
-                        return text_widget.get('1.0', 'end').strip()
+                        raw = text_widget.get('1.0', 'end').strip()
+                        if '\n' in raw:
+                            return '(' + raw + ')'
+                        return raw
 
                     def _do_eval(show_close=False):
                         expr = _get_expr()
@@ -1587,7 +1590,9 @@ class BridgeApp:
         rc.columnconfigure(5, weight=0, minsize=72)
 
         ttk.Label(rc, text="表达式", anchor='w', font=("", 9, "bold")).grid(row=0, column=0, sticky='w')
-        ttk.Label(rc, text="成功率", anchor='w', font=("", 9, "bold")).grid(row=0, column=1, padx=2, sticky='w')
+        rate_header = ttk.Frame(rc)
+        rate_header.grid(row=0, column=1, padx=2, sticky='w')
+        ttk.Label(rate_header, text="成功率", anchor='w', font=("", 9, "bold")).pack(side='left')
         ttk.Label(rc, text="覆盖", anchor='w', font=("", 9, "bold")).grid(row=0, column=2, sticky='w')
         ttk.Label(rc, text="详情", anchor='center', font=("", 9, "bold")).grid(row=0, column=3, sticky='ew')
         ttk.Label(rc, text="大牌", anchor='center', font=("", 9, "bold")).grid(row=0, column=4, sticky='ew')
@@ -1607,8 +1612,12 @@ class BridgeApp:
             r = i + 1
             expr_entry = ttk.Entry(rc, textvariable=rule['expr_var'])
             expr_entry.grid(row=r, column=0, sticky='we')
-            rate_entry = ttk.Entry(rc, textvariable=rule['rate_var'])
-            rate_entry.grid(row=r, column=1, padx=2, sticky='we')
+            rate_frame = ttk.Frame(rc)
+            rate_frame.grid(row=r, column=1, padx=2, sticky='we')
+            rate_entry = ttk.Entry(rate_frame, textvariable=rule['rate_var'], width=10)
+            rate_entry.pack(side='left', fill='x', expand=True)
+            tk.Button(rate_frame, text="🧮", width=3, relief='flat', bd=1,
+                      command=lambda idx=i, rv=rule['rate_var']: self._open_rate_calc(idx, rv)).pack(side='left', padx=(2, 0))
             rule['coverage_lbl'] = ttk.Label(rc, text="", foreground='#555')
             rule['coverage_lbl'].grid(row=r, column=2, padx=2, sticky='we')
             self._bind_copy(rule['coverage_lbl'])
@@ -1681,6 +1690,118 @@ class BridgeApp:
                     pass
 
         self._recalc_total()
+
+    def _open_rate_calc(self, rule_idx, rate_var):
+        calc_win = tk.Toplevel(self.root)
+        calc_win.title("成功率公式计算器")
+        calc_win.transient(self.root)
+        calc_win.grab_set()
+        calc_win.geometry("720x400")
+
+        rule = self.merge_rules[rule_idx]
+        try:
+            shape = [int(e.get()) for e in self.shape_entries]
+        except ValueError:
+            shape = [0, 0, 0, 0]
+        so = [13 - shape[s] for s in range(4)]
+
+        n_vars = len(self.groups)
+        try:
+            ms = self._get_merge_mask_set(rule['expr_var'].get().strip(), n_vars) if self.atoms else set()
+        except Exception:
+            ms = set()
+        masks_in_atoms = {a['mask'] for a in self.atoms if a['weight'] > 0} if self.atoms else set()
+        hit_masks = ms & masks_in_atoms
+        cov = sum(a['prob'] for a in self.atoms if a['mask'] in hit_masks) if self.atoms else 0.0
+
+        vars_hint = (
+            f"当前规则:  {rule['expr_var'].get()}\n"
+            f"覆盖率 cov = {cov*100:.4f}%  ({cov:.6f} in [0,1])\n"
+            f"我方牌型:  s_spades={shape[0]}  s_hearts={shape[1]}  "
+            f"s_diamonds={shape[2]}  s_clubs={shape[3]}\n"
+            f"对手在外:  so_spades={so[0]}  so_hearts={so[1]}  "
+            f"so_diamonds={so[2]}  so_clubs={so[3]}\n"
+            f"分布函数(双边合并):  exact_dist(s_out, a)  not_worse(s_out, a)\n"
+            f"  例: exact_dist(6,3)≈35.53% (3-3), exact_dist(6,2)≈48.45% (2-4/4-2)\n"
+            f"      not_worse(6,2)≈83.98% (cum 2-4+3-3)\n"
+            f"常用函数: sqrt, log, comb, fact, abs, min, max, sum, pi, e\n"
+            f"结果应为 [0,1]，自动 ×100 填入成功率"
+        )
+
+        btn_bar = ttk.Frame(calc_win)
+        btn_bar.pack(side='bottom', fill='x', padx=14, pady=(6, 14))
+        status_lbl = ttk.Label(calc_win, text="", foreground='#c00', font=("", 11))
+        status_lbl.pack(side='bottom', fill='x', padx=14, pady=(0, 4))
+        ttk.Label(calc_win, text=vars_hint, justify='left',
+                  foreground='#555').pack(side='top', fill='x', padx=14, pady=(12, 6))
+        ttk.Label(calc_win, text="公式 (回车换行, Ctrl+Enter 提交):", font=("", 11, "bold")).pack(side='top', anchor='w', padx=14)
+
+        try:
+            _init_f01 = f"{float(rate_var.get()) / 100:.6g}"
+        except ValueError:
+            _init_f01 = "1.0"
+
+        text_frame = ttk.Frame(calc_win)
+        text_frame.pack(fill='both', expand=True, padx=14, pady=(0, 4))
+        text_widget = tk.Text(text_frame, height=8, font=("Consolas", 13),
+                              wrap='none', undo=True)
+        text_widget.pack(side='left', fill='both', expand=True)
+        text_vsb = ttk.Scrollbar(text_frame, orient='vertical', command=text_widget.yview)
+        text_vsb.pack(side='right', fill='y')
+        text_widget.configure(yscrollcommand=text_vsb.set)
+        text_widget.insert('1.0', _init_f01)
+        text_widget.focus_set()
+
+        def _build_vmap():
+            return {
+                'cov': cov, 'coverage': cov,
+                'cov_pct': cov * 100,
+                's_spades': shape[0], 's_hearts': shape[1],
+                's_diamonds': shape[2], 's_clubs': shape[3],
+                'so_spades': so[0], 'so_hearts': so[1],
+                'so_diamonds': so[2], 'so_clubs': so[3],
+                'exact_dist': exact_dist, 'not_worse': not_worse,
+            }
+
+        def _get_expr():
+            raw = text_widget.get('1.0', 'end').strip()
+            if '\n' in raw:
+                return '(' + raw + ')'
+            return raw
+
+        def _do_eval(show_close=False):
+            expr = _get_expr()
+            try:
+                raw = _safe_eval_expr(expr, _build_vmap())
+            except Exception as ex:
+                status_lbl.config(text=f"❌ 计算失败: {ex}", foreground='#c00')
+                return
+            f01 = float(raw)
+            if f01 < 0:
+                f01 = 0.0
+            elif f01 > 1:
+                f01 = 1.0
+            pct_val = f01 * 100
+            rate_var.set(f"{pct_val:.4f}")
+            status_lbl.config(
+                text=f"✓ [0,1] = {f01:.6f}   → 百分比 = {pct_val:.4f}%",
+                foreground='#064')
+            if show_close:
+                calc_win.after(400, calc_win.destroy)
+
+        def do_calc():
+            _do_eval(show_close=False)
+
+        def do_calc_close():
+            _do_eval(show_close=True)
+
+        def _on_ctrl_return(_e):
+            do_calc_close()
+            return 'break'
+
+        text_widget.bind('<Control-Return>', _on_ctrl_return)
+        ttk.Button(btn_bar, text="计算并填入", command=do_calc_close).pack(side='right')
+        ttk.Button(btn_bar, text="预览", command=do_calc).pack(side='right', padx=6)
 
     def _step4_left_check_changed(self):
         pass
