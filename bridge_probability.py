@@ -1,32 +1,24 @@
-import json
-import math
+﻿import json
 import sys
 import tkinter as tk
-from itertools import combinations, product
-from math import comb
+from itertools import combinations
 from pathlib import Path
 from tkinter import ttk, messagebox, filedialog
 
 from bridge_cards import (
-    SUITS, SUIT_COLORS, RANK_LABELS, HCP_MAP, HONOR_RANKS, NON_HONOR_RANKS,
-    ACE_RANK, TEN_RANK, MAX_GROUPS,
-    SUIT_CHARS, RANK_CHARS, _RANK_CHAR_TO_IDX, _SUIT_CHAR_TO_IDX,
+    SUITS, SUIT_COLORS, RANK_LABELS, HONOR_RANKS, TEN_RANK, MAX_GROUPS,
     card_id, suit_of, rank_of, is_ace, card_text, format_suit_display,
-    card_from_text, is_ten, hcp_of, card_label,
-    SuitCandidate, enumerate_suit_candidates, enumerate_all,
-    compute_masked_weights, compute_atomic_table,
-)
-from bridge_logic import (
-    LogicExprParser, _eval_ast, _adjust_ast_for_delete, _ast_to_expr,
-    _parse_expr_to_ast, eval_logic_expr,
-    simplify_masks_to_expr,
+    card_from_text, hcp_of, enumerate_all, compute_masked_weights, compute_atomic_table,
 )
 from bridge_dist import (
     _OPP_SPLIT_TABLE, exact_dist, not_worse,
-    _safe_eval_expr, _SAFE_MATH_FUNCS, _suit_counts,
+    _safe_eval_expr, _suit_counts,
 )
-
-from itertools import combinations
+from bridge_logic import (
+    _adjust_ast_for_delete, _ast_to_expr,
+    _parse_expr_to_ast, eval_logic_expr,
+    simplify_masks_to_expr,
+)
 
 if getattr(sys, 'frozen', False):
     _APP_DIR = Path(sys.executable).parent
@@ -70,7 +62,7 @@ class BridgeApp:
     def __init__(self, root):
         self.root = root
         root.title("桥牌大牌分布概率计算器")
-        root.geometry("1100x960")
+        root.geometry("")
 
         outer = ttk.Frame(root)
         outer.pack(fill='both', expand=True)
@@ -101,10 +93,24 @@ class BridgeApp:
 
         self.excluded = set()
         self.excl_buttons = {}
-        self.shape_entries = []
-        self.hcp_entry = None
+        self.shape_min_vars = []
+        self.shape_min_entries = []
+        self.shape_max_entries = []
+        self.shape_tilde_labels = []
+        self.shape_lbl = None
+        self.hcp_min_entry = None
+        self.hcp_max_entry = None
+        self.hcp_tilde_label = None
+        self.hcp_lbl = None
+        self.ace_mode_var = None
+        self.ace_mode_combo = None
         self.ace_entry = None
-        self.ace_unlimited = None
+        self.keycard_entry = None
+        self.trump_suit_var = None
+        self.trump_suit_combo = None
+        self.controls_vars = []
+        self.controls_widgets = []
+        self.bridge_type_var = None
         self.group_widgets = []
         self.groups_frame = None
         self.else_rate_entry = None
@@ -119,10 +125,10 @@ class BridgeApp:
         self.merge_rules = []
         self.sample_rates = {}
 
+        self._build_bridge_type()
         self._build_excluded()
         self._build_constraints()
         self._build_groups()
-        self._build_actions()
         self._build_step4_rate()
 
         HANDS_DIR.mkdir(exist_ok=True)
@@ -134,6 +140,12 @@ class BridgeApp:
                 pass
         self._bind_auto_save()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+
+        self.root.update_idletasks()
+        req_w = max(self.main_inner.winfo_reqwidth() + 20, 720)
+        req_h = min(max(self.main_inner.winfo_reqheight() + 40, 560), 900)
+        self.root.geometry(f"{req_w}x{req_h}")
+        self.root.minsize(req_w, req_h)
 
     def _make_collapsible(self, parent, title, row, default_open=True, rowspan=1):
         outer = ttk.Frame(parent)
@@ -171,9 +183,85 @@ class BridgeApp:
 
         return content
 
+    def _build_bridge_type(self):
+        f = self._make_collapsible(self.main_inner, " Step 0: 桥牌类型 ", row=0)
+
+        self.bridge_type_var = tk.StringVar(value='mini')
+        ttk.Label(f, text="选择:", font=("", 10, "bold")).grid(row=0, column=0, padx=2, sticky='w')
+        rb_mini = ttk.Radiobutton(f, text="迷你桥牌 (排除13张, 牌型+HCP精确值)",
+                                  variable=self.bridge_type_var, value='mini',
+                                  command=self._on_bridge_type_change)
+        rb_mini.grid(row=0, column=1, padx=4, sticky='w')
+        rb_contract = ttk.Radiobutton(f, text="定约桥牌 (范围约束 + 前两轮控制 + 关键张)",
+                                      variable=self.bridge_type_var, value='contract',
+                                      command=self._on_bridge_type_change)
+        rb_contract.grid(row=0, column=2, padx=4, sticky='w')
+
+    def _schedule_mini_sync(self):
+        try:
+            self.root.after(0, self._mini_sync_max)
+        except AttributeError:
+            self._mini_sync_max()
+
+    def _mini_sync_max(self):
+        is_mini = (self.bridge_type_var.get() == 'mini')
+        if not is_mini:
+            return
+        for s in range(4):
+            try:
+                v = int(self.shape_min_entries[s].get())
+                self.shape_max_entries[s].config(state='normal')
+                self.shape_max_entries[s].delete(0, 'end')
+                self.shape_max_entries[s].insert(0, str(v))
+                self.shape_max_entries[s].config(state='disabled')
+            except ValueError:
+                pass
+        try:
+            v = int(self.hcp_min_entry.get())
+            self.hcp_max_entry.config(state='normal')
+            self.hcp_max_entry.delete(0, 'end')
+            self.hcp_max_entry.insert(0, str(v))
+            self.hcp_max_entry.config(state='disabled')
+        except ValueError:
+            pass
+
+    def _on_bridge_type_change(self):
+        is_mini = (self.bridge_type_var.get() == 'mini')
+        self.shape_lbl.config(text="牌型:" if is_mini else "牌型范围:")
+        self.hcp_lbl.config(text="HCP:" if is_mini else "HCP 范围:")
+        for s in range(4):
+            self.shape_min_entries[s].config(state='normal')
+            self.shape_max_entries[s].config(state=('disabled' if is_mini else 'normal'))
+            if is_mini:
+                self.shape_tilde_labels[s].grid_remove()
+            else:
+                self.shape_tilde_labels[s].grid()
+        self.hcp_min_entry.config(state='normal')
+        self.hcp_max_entry.config(state=('disabled' if is_mini else 'normal'))
+        if is_mini:
+            self.hcp_tilde_label.grid_remove()
+        else:
+            self.hcp_tilde_label.grid()
+        if is_mini:
+            self._mini_sync_max()
+            self.ace_mode_combo['values'] = ['不限', 'A 的数量']
+            if self.ace_mode_var.get() == '关键张':
+                self.ace_mode_var.set('A 的数量')
+                self._on_ace_mode_change()
+            for var in self.controls_vars:
+                var.set('不限')
+        else:
+            self.ace_mode_combo['values'] = ['不限', 'A 的数量', '关键张']
+        for cb in self.controls_widgets:
+            cb.config(state=('disabled' if is_mini else 'readonly'))
+        for w in (self.keycard_entry, self.trump_suit_combo):
+            if w is not None:
+                w.config(state=('disabled' if is_mini else 'normal'))
+        self._mark_dirty()
+
     # ── Step 1: 排除牌 ──
     def _build_excluded(self):
-        f = self._make_collapsible(self.main_inner, " Step 1: 排除 13 张牌 ", row=0)
+        f = self._make_collapsible(self.main_inner, " Step 1: 排除牌 ", row=1)
 
         self.excl_count_lbl = ttk.Label(f, text="已选: 0 / 13")
         self.excl_count_lbl.grid(row=0, column=0, columnspan=14, sticky='e')
@@ -210,61 +298,142 @@ class BridgeApp:
 
     # ── Step 2: 基本约束 ──
     def _build_constraints(self):
-        f = self._make_collapsible(self.main_inner, " Step 2: 基本约束 ", row=1)
+        f = self._make_collapsible(self.main_inner, " Step 2: 基本约束 ", row=2)
 
-        ttk.Label(f, text="牌型:").grid(row=0, column=0, sticky='w', padx=2)
-        self.shape_entries = []
+        self.shape_lbl = ttk.Label(f, text="牌型范围:")
+        self.shape_lbl.grid(row=0, column=0, sticky='w', padx=2)
         for s in range(4):
-            ttk.Label(f, text=SUITS[s], foreground=SUIT_COLORS[s]).grid(row=0, column=s * 3 + 1, padx=2)
-            e = ttk.Entry(f, width=4)
-            e.grid(row=0, column=s * 3 + 2, padx=2)
-            e.bind('<KeyRelease>', lambda ev: self._update_shape_sum())
-            self.shape_entries.append(e)
-        self.shape_sum_lbl = ttk.Label(f, text="(和=?)")
-        self.shape_sum_lbl.grid(row=0, column=13, padx=4)
+            ttk.Label(f, text=SUITS[s], foreground=SUIT_COLORS[s]).grid(row=0, column=s * 4 + 1, padx=2)
+            var_s = tk.StringVar()
+            self.shape_min_vars.append(var_s)
+            e_min = ttk.Entry(f, width=3, textvariable=var_s)
+            e_min.grid(row=0, column=s * 4 + 2, padx=(0, 1))
+            e_min.bind('<KeyRelease>', lambda ev: self._update_shape_sum())
+            var_s.trace_add('write', lambda *_: self._schedule_mini_sync())
+            tilde = ttk.Label(f, text="~")
+            tilde.grid(row=0, column=s * 4 + 3)
+            self.shape_tilde_labels.append(tilde)
+            e_max = ttk.Entry(f, width=3)
+            e_max.grid(row=0, column=s * 4 + 4, padx=(0, 4))
+            e_max.bind('<KeyRelease>', lambda ev: self._update_shape_sum())
+            self.shape_min_entries.append(e_min)
+            self.shape_max_entries.append(e_max)
+        self.shape_sum_lbl = ttk.Label(f, text="")
+        self.shape_sum_lbl.grid(row=0, column=17, padx=4, sticky='w')
 
-        ttk.Label(f, text="HCP:").grid(row=0, column=14, padx=2)
-        self.hcp_entry = ttk.Entry(f, width=5)
-        self.hcp_entry.grid(row=0, column=15, padx=2)
-        self.hcp_entry.bind('<KeyRelease>', lambda ev: self._check_target_rollback())
+        self.hcp_lbl = ttk.Label(f, text="HCP 范围:")
+        self.hcp_lbl.grid(row=1, column=0, sticky='w', padx=2)
+        self.hcp_min_var = tk.StringVar()
+        self.hcp_min_entry = ttk.Entry(f, width=4, textvariable=self.hcp_min_var)
+        self.hcp_min_entry.grid(row=1, column=1, padx=2)
+        self.hcp_tilde_label = ttk.Label(f, text="~")
+        self.hcp_tilde_label.grid(row=1, column=2)
+        self.hcp_max_entry = ttk.Entry(f, width=4)
+        self.hcp_max_entry.grid(row=1, column=3, padx=2)
+        self.hcp_min_entry.bind('<KeyRelease>', lambda ev: self._check_target_rollback())
+        self.hcp_min_var.trace_add('write', lambda *_: self._schedule_mini_sync())
+        self.hcp_max_entry.bind('<KeyRelease>', lambda ev: self._check_target_rollback())
 
-        ttk.Label(f, text="A 数:").grid(row=1, column=0, padx=2, sticky='w')
+        ttk.Label(f, text="A/关键张:").grid(row=2, column=0, sticky='w', padx=2)
+        self.ace_mode_var = tk.StringVar(value='不限')
+        self.ace_mode_combo = ttk.Combobox(f, textvariable=self.ace_mode_var, width=10,
+                                            values=['不限', 'A 的数量', '关键张'],
+                                            state='readonly')
+        self.ace_mode_combo.grid(row=2, column=1, padx=2)
+        self.ace_mode_combo.bind('<<ComboboxSelected>>', lambda ev: self._on_ace_mode_change())
         self.ace_entry = ttk.Entry(f, width=4)
-        self.ace_entry.grid(row=1, column=1, padx=2)
-        self.ace_unlimited = tk.BooleanVar(value=True)
-        ttk.Checkbutton(f, text="不限", variable=self.ace_unlimited,
-                        command=self._ace_toggle).grid(row=1, column=2, padx=2)
+        self.ace_entry.grid(row=2, column=2, padx=2)
         self.ace_entry.bind('<KeyRelease>', lambda ev: self._check_target_rollback())
-        self._ace_toggle()
+        self.keycard_entry = ttk.Entry(f, width=4)
+        self.keycard_entry.grid(row=2, column=3, padx=2)
+        self.keycard_entry.bind('<KeyRelease>', lambda ev: self._check_target_rollback())
+        self.trump_lbl = ttk.Label(f, text="将牌:")
+        self.trump_lbl.grid(row=2, column=4, padx=(6, 2))
+        self.trump_suit_var = tk.StringVar(value='♠')
+        self.trump_suit_combo = ttk.Combobox(f, textvariable=self.trump_suit_var, width=5,
+                                              values=SUITS, state='readonly')
+        self.trump_suit_combo.grid(row=2, column=5, padx=2)
+        self.trump_suit_combo.bind('<<ComboboxSelected>>', lambda ev: self._mark_dirty())
+        self._on_ace_mode_change()
+
+        ttk.Label(f, text="前两轮控制:").grid(row=3, column=0, sticky='w', padx=2, pady=(6, 0))
+        self.controls_vars = []
+        self.controls_widgets = []
+        for s in range(4):
+            tk.Label(f, text=SUITS[s], fg=SUIT_COLORS[s],
+                     font=("", 10, "bold")).grid(row=3, column=s * 2 + 1, padx=(8, 0), pady=(6, 0), sticky='e')
+            var = tk.StringVar(value='不限')
+            self.controls_vars.append(var)
+            cb = ttk.Combobox(f, textvariable=var, width=5,
+                              values=['不限', '有', '无'], state='readonly')
+            cb.grid(row=3, column=s * 2 + 2, padx=(0, 4), pady=(6, 0))
+            cb.bind('<<ComboboxSelected>>', lambda ev: self._mark_dirty())
+            self.controls_widgets.append(cb)
+
+        ttk.Label(f, text="(A/K 或 单张/缺门)",
+                  foreground='#888', font=("", 8, "italic")).grid(
+            row=3, column=9, columnspan=8, sticky='w', padx=4, pady=(6, 0))
+
+    def _controls_to_tuple(self):
+        mapping = {'不限': 0, '有': 1, '无': -1}
+        return tuple(mapping.get(v.get(), 0) for v in self.controls_vars)
 
     def _update_shape_sum(self):
         try:
-            total = sum(int(e.get()) for e in self.shape_entries)
-            color = 'green' if total == 13 else 'red'
-            self.shape_sum_lbl.config(text=f"(和={total}{' ✓' if total == 13 else ''})", foreground=color)
+            lo = sum(int(e.get()) for e in self.shape_min_entries)
+            hi = sum(int(e.get()) for e in self.shape_max_entries)
+            ok = lo <= 13 <= hi
+            color = 'green' if ok else 'red'
+            self.shape_sum_lbl.config(
+                text=f"(张数范围 {lo}~{hi}, 13{' ✓' if ok else ' ✗'})",
+                foreground=color)
         except ValueError:
-            self.shape_sum_lbl.config(text="(和=?)", foreground='black')
+            self.shape_sum_lbl.config(text="(张数范围 ?)", foreground='black')
 
-    def _ace_toggle(self):
-        self.ace_entry.config(state=('disabled' if self.ace_unlimited.get() else 'normal'))
+    def _on_ace_mode_change(self):
+        mode = self.ace_mode_var.get()
+        is_key = (mode == '关键张')
+        is_ace = (mode == 'A 的数量')
+        if is_ace:
+            self.ace_entry.grid()
+        else:
+            self.ace_entry.grid_remove()
+        if is_key:
+            self.keycard_entry.grid()
+            self.trump_lbl.grid()
+            self.trump_suit_combo.grid()
+        else:
+            self.keycard_entry.grid_remove()
+            self.trump_lbl.grid_remove()
+            self.trump_suit_combo.grid_remove()
         self._mark_dirty()
         self._check_target_rollback()
 
     def _check_target_rollback(self):
         try:
-            target = int(self.hcp_entry.get()) if self.hcp_entry.get().strip() else None
+            hcp_lo = int(self.hcp_min_entry.get()) if self.hcp_min_entry.get().strip() else 0
+            hcp_hi = int(self.hcp_max_entry.get()) if self.hcp_max_entry.get().strip() else 40
         except ValueError:
-            target = None
+            hcp_lo, hcp_hi = 0, 40
+        mode = self.ace_mode_var.get()
         ace_target = None
-        if not self.ace_unlimited.get():
+        keycard_target = None
+        if mode == 'A 的数量':
             try:
                 ace_target = int(self.ace_entry.get())
+            except ValueError:
+                pass
+        elif mode == '关键张':
+            try:
+                keycard_target = int(self.keycard_entry.get())
             except ValueError:
                 pass
         rolled = []
         for i, gw in enumerate(self.group_widgets):
             must_hcp = 0
             must_ace = 0
+            must_key = 0
+            trump_s = SUITS.index(self.trump_suit_var.get())
             for s in range(4):
                 for r in range(len(gw['suit_vars'][s])):
                     if gw['suit_vars'][s][r]['var'].get():
@@ -272,14 +441,20 @@ class BridgeApp:
                         must_hcp += hcp_of(c)
                         if is_ace(c):
                             must_ace += 1
-            over_hcp = target is not None and must_hcp > target
+                            must_key += 1
+                        elif rank_of(c) == 1 and s == trump_s:
+                            must_key += 1
+            over_hcp = must_hcp > hcp_hi
             over_ace = ace_target is not None and must_ace > ace_target
-            if over_hcp or over_ace:
+            over_key = keycard_target is not None and must_key > keycard_target
+            if over_hcp or over_ace or over_key:
                 reasons = []
                 if over_hcp:
-                    reasons.append(f"HCP={must_hcp}>{target}")
+                    reasons.append(f"HCP={must_hcp}>{hcp_hi}")
                 if over_ace:
                     reasons.append(f"A={must_ace}>{ace_target}")
+                if over_key:
+                    reasons.append(f"关键张={must_key}>{keycard_target}")
                 for s in range(4):
                     for r in range(len(gw['suit_vars'][s])):
                         gw['suit_vars'][s][r]['var'].set(False)
@@ -295,30 +470,44 @@ class BridgeApp:
     HONOR_RANKS_UI = [0, 1, 2, 3, 4]
 
     def _build_groups(self):
-        self.groups_frame = self._make_collapsible(self.main_inner, " Step 3: 关心大牌组 (每组: 必须包含的大牌 + 不能同时有的大牌) ", row=2)
+        self.groups_frame = self._make_collapsible(self.main_inner, " Step 3: 关心大牌组 (每组: 必须包含的大牌 + 不能同时有的大牌) ", row=3)
 
         for _ in range(1):
             self._add_group()
 
         bottom_frame = ttk.Frame(self.groups_frame)
         bottom_frame.grid(row=100, column=0, sticky='we', pady=3)
-        self.add_group_btn = ttk.Button(bottom_frame, text=f"+ 添加一组 (最多{MAX_GROUPS})", command=self._add_group)
+        bottom_frame.columnconfigure(0, weight=1)
+
+        row1 = ttk.Frame(bottom_frame)
+        row1.grid(row=0, column=0, sticky='w')
+        self.add_group_btn = ttk.Button(row1, text=f"+ 添加一组 (最多{MAX_GROUPS})", command=self._add_group)
         self.add_group_btn.pack(side='left', padx=4)
 
-        ttk.Label(bottom_frame, text="样例条数:").pack(side='left', padx=(12, 2))
-        self.sample_count_entry = ttk.Entry(bottom_frame, width=4)
+        ttk.Label(row1, text="样例条数:").pack(side='left', padx=(12, 2))
+        self.sample_count_entry = ttk.Entry(row1, width=4)
         self.sample_count_entry.insert(0, str(self.sample_count))
         self.sample_count_entry.pack(side='left', padx=2)
         self.sample_count_entry.bind('<FocusOut>', lambda ev: self._update_sample_count())
         self.sample_count_entry.bind('<Return>', lambda ev: self._update_sample_count())
 
-        ttk.Label(bottom_frame, text="未命中任何组的成功率:").pack(side='left', padx=(12, 2))
-        self.else_rate_entry = ttk.Entry(bottom_frame, width=6)
+        ttk.Label(row1, text="未命中任何组的成功率:").pack(side='left', padx=(12, 2))
+        self.else_rate_entry = ttk.Entry(row1, width=6)
         self.else_rate_entry.insert(0, "0")
         self.else_rate_entry.pack(side='left', padx=2)
-        ttk.Label(bottom_frame, text="%").pack(side='left')
-        ttk.Button(bottom_frame, text="👁 样例", width=6,
+        ttk.Label(row1, text="%").pack(side='left')
+        ttk.Button(row1, text="👁 样例", width=6,
                    command=self._show_else_samples).pack(side='left', padx=(8, 0))
+
+        row2 = ttk.Frame(bottom_frame)
+        row2.grid(row=1, column=0, sticky='w', pady=(4, 0))
+        ttk.Button(row2, text="💾 保存输入", command=self._save_inputs).pack(side='left', padx=2)
+        ttk.Button(row2, text="📂 加载输入", command=self._load_inputs).pack(side='left', padx=2)
+        ttk.Separator(row2, orient='vertical').pack(side='left', fill='y', padx=10)
+        ttk.Button(row2, text="🔀 交叉分组", command=self._preview_cross).pack(side='left', padx=2)
+        ttk.Button(row2, text="▶ 计算总成功率", command=self._do_calc).pack(side='left', padx=2)
+        ttk.Separator(row2, orient='vertical').pack(side='left', fill='y', padx=10)
+        ttk.Button(row2, text="📊 对手张数分布表", command=self._show_opponent_splits).pack(side='left', padx=2)
 
     def _add_group(self, expand_avoid=False):
         if self.n_groups_ui >= MAX_GROUPS:
@@ -329,12 +518,14 @@ class BridgeApp:
         group_frame.grid(row=self.n_groups_ui * 2 - 1, column=0, sticky='w', pady=(2, 0))
         group_frame.columnconfigure(2, weight=1)
 
+        gw = {'idx': self.n_groups_ui - 1}
+
         ttk.Label(group_frame, text=f"G{self.n_groups_ui}", width=3).grid(row=0, column=0, sticky='w')
         ttk.Label(group_frame, text="必须有:", foreground='#15803d', font=("", 9, "bold")).grid(row=0, column=1, sticky='w', padx=(0, 2))
 
         suit_frame = ttk.Frame(group_frame)
         suit_frame.grid(row=0, column=2, sticky='w')
-        suit_vars = self._build_honor_row(suit_frame, self._toggle_honor_btn, '#3b82f6', self.n_groups_ui - 1)
+        suit_vars = self._build_honor_row(suit_frame, self._toggle_honor_btn, '#3b82f6', gw)
         self.hcp_lbls.append(None)
 
         self.group_hcp_labels.append(ttk.Label(group_frame, text="", width=22, foreground='#555', font=("", 9)))
@@ -358,20 +549,20 @@ class BridgeApp:
         ttk.Label(avoid_wrap, text="且不能同时有:", foreground='#b91c1c', font=("", 9, "bold")).grid(row=0, column=1, sticky='w', padx=(0, 2))
         avoid_suit_frame = ttk.Frame(avoid_wrap)
         avoid_suit_frame.grid(row=0, column=2, sticky='w')
-        avoid_vars = self._build_honor_row(avoid_suit_frame, self._toggle_avoid_btn, '#ef4444', self.n_groups_ui - 1, show_suit_label=False)
+        avoid_vars = self._build_honor_row(avoid_suit_frame, self._toggle_avoid_btn, '#ef4444', gw, show_suit_label=False)
 
         avoid_open = {'val': expand_avoid}
         if expand_avoid:
             avoid_wrap.grid(row=1, column=0, columnspan=7, sticky='w', pady=(1, 0))
 
-        gw = {
+        gw.update({
             'frame': group_frame,
             'suit_vars': suit_vars,
             'avoid_vars': avoid_vars,
             'avoid_wrap': avoid_wrap,
             'avoid_toggle': avoid_toggle,
             'avoid_open': avoid_open,
-        }
+        })
         self.group_widgets.append(gw)
         self._refresh_group_buttons()
         self._update_group_hcp_labels()
@@ -451,25 +642,31 @@ class BridgeApp:
 
     def _renumber_groups(self):
         for i, gw in enumerate(self.group_widgets):
+            gw['idx'] = i
             gw['frame'].grid(row=i * 2 + 1, column=0, sticky='w', pady=(2, 0))
-            for w in gw['frame'].winfo_children():
-                if isinstance(w, ttk.Frame):
-                    for c in w.winfo_children():
-                        if isinstance(c, ttk.Label):
-                            txt = c.cget('text')
-                            if txt.startswith('G'):
-                                c.config(text=f"G{i+1}")
-                        elif isinstance(c, tk.Button):
-                            try:
-                                t = c.cget('text')
-                            except Exception:
-                                continue
-                            if t == "👁 样例":
-                                c.config(command=lambda idx=i: self._show_group_samples(idx))
-                            elif t == "✕":
-                                c.config(command=lambda idx=i: self._remove_group(idx))
+            for c in gw['frame'].winfo_children():
+                if isinstance(c, ttk.Label):
+                    txt = c.cget('text')
+                    if txt.startswith('G') and len(txt) > 1 and txt[1:].isdigit():
+                        c.config(text=f"G{i+1}")
+                elif isinstance(c, ttk.Button):
+                    try:
+                        t = c.cget('text')
+                    except Exception:
+                        continue
+                    if t == "👁 样例":
+                        c.config(command=lambda idx=i: self._show_group_samples(idx))
+                    elif t.startswith("⛔"):
+                        c.config(command=lambda idx=i: self._toggle_avoid_row(idx))
+                elif isinstance(c, tk.Button):
+                    try:
+                        t = c.cget('text')
+                    except Exception:
+                        continue
+                    if t == "✕":
+                        c.config(command=lambda idx=i: self._remove_group(idx))
 
-    def _build_honor_row(self, parent, toggle_fn, active_color, group_idx, show_suit_label=True):
+    def _build_honor_row(self, parent, toggle_fn, active_color, gw, show_suit_label=True):
         suit_vars = []
         for s in range(4):
             suit_col = ttk.Frame(parent)
@@ -490,19 +687,19 @@ class BridgeApp:
                                 fg='#999' if is_excl else SUIT_COLORS[s],
                                 relief='raised', bd=2,
                                 state='disabled' if is_excl else 'normal',
-                                command=lambda sv=suit_vars, si=s, rii=ri, tc=active_color, gi=group_idx: toggle_fn(sv, si, rii, tc, gi))
+                                command=lambda sv=suit_vars, si=s, rii=ri, tc=active_color, gw_ref=gw: toggle_fn(sv, si, rii, tc, gw_ref))
                 btn.pack(side='left')
                 rank_btns.append({'var': v, 'btn': btn, 'rank': ri, 'cid': cid})
             suit_vars.append(rank_btns)
         return suit_vars
 
-    def _toggle_honor_btn(self, suit_vars, si, ri, active_color='#3b82f6', group_idx=-1):
+    def _toggle_honor_btn(self, suit_vars, si, ri, active_color='#3b82f6', gw=None):
         entry = suit_vars[si][ri]
         if entry['cid'] in self.excluded:
             return
+        group_idx = gw['idx'] if gw is not None else -1
         new_val = not entry['var'].get()
         if new_val and group_idx >= 0:
-            gw = self.group_widgets[group_idx]
             avoid_entry = gw['avoid_vars'][si][ri]
             if avoid_entry['var'].get():
                 avoid_entry['var'].set(False)
@@ -510,17 +707,26 @@ class BridgeApp:
                                           fg=SUIT_COLORS[si], activebackground='#e0e0e0')
 
             try:
-                target = int(self.hcp_entry.get()) if self.hcp_entry.get().strip() else None
+                hcp_hi = int(self.hcp_max_entry.get()) if self.hcp_max_entry.get().strip() else 40
             except ValueError:
-                target = None
+                hcp_hi = 40
             ace_target = None
-            if not self.ace_unlimited.get():
+            keycard_target = None
+            mode = self.ace_mode_var.get()
+            if mode == 'A 的数量':
                 try:
                     ace_target = int(self.ace_entry.get())
                 except ValueError:
                     pass
+            elif mode == '关键张':
+                try:
+                    keycard_target = int(self.keycard_entry.get())
+                except ValueError:
+                    pass
             must_hcp = 0
             must_ace = 0
+            must_key = 0
+            trump_s = SUITS.index(self.trump_suit_var.get())
             for s in range(4):
                 for r in range(len(gw['suit_vars'][s])):
                     if gw['suit_vars'][s][r]['var'].get():
@@ -528,13 +734,24 @@ class BridgeApp:
                         must_hcp += hcp_of(c)
                         if is_ace(c):
                             must_ace += 1
+                            must_key += 1
+                        elif rank_of(c) == 1 and s == trump_s:
+                            must_key += 1
             new_hcp = must_hcp + hcp_of(entry['cid'])
             new_ace = must_ace + (1 if is_ace(entry['cid']) else 0)
-            if target is not None and new_hcp > target:
-                messagebox.showwarning("超限", f"该组已选 HCP={must_hcp}，加上这张后 HCP={new_hcp}，超过目标 {target}")
+            new_key = must_key
+            if is_ace(entry['cid']):
+                new_key += 1
+            elif rank_of(entry['cid']) == 1 and SUITS.index(self.trump_suit_var.get()) == suit_of(entry['cid']):
+                new_key += 1
+            if new_hcp > hcp_hi:
+                messagebox.showwarning("超限", f"该组已选 HCP={must_hcp}，加上这张后 HCP={new_hcp}，超过上限 {hcp_hi}")
                 return
             if ace_target is not None and new_ace > ace_target:
                 messagebox.showwarning("超限", f"该组已选 A={must_ace}，加上这张后 A={new_ace}，超过目标 {ace_target}")
+                return
+            if keycard_target is not None and new_key > keycard_target:
+                messagebox.showwarning("超限", f"该组已选关键张={must_key}，加上这张后关键张={new_key}，超过目标 {keycard_target}")
                 return
         entry['var'].set(new_val)
         btn = entry['btn']
@@ -546,13 +763,13 @@ class BridgeApp:
         self._update_group_hcp_labels()
         self._mark_dirty()
 
-    def _toggle_avoid_btn(self, suit_vars, si, ri, active_color='#ef4444', group_idx=-1):
+    def _toggle_avoid_btn(self, suit_vars, si, ri, active_color='#ef4444', gw=None):
         entry = suit_vars[si][ri]
         if entry['cid'] in self.excluded:
             return
+        group_idx = gw['idx'] if gw is not None else -1
         new_val = not entry['var'].get()
         if new_val and group_idx >= 0:
-            gw = self.group_widgets[group_idx]
             must_entry = gw['suit_vars'][si][ri]
             if must_entry['var'].get():
                 must_entry['var'].set(False)
@@ -593,29 +810,43 @@ class BridgeApp:
 
     def _update_group_hcp_labels(self):
         try:
-            target = int(self.hcp_entry.get()) if self.hcp_entry.get().strip() else None
+            hcp_lo = int(self.hcp_min_entry.get()) if self.hcp_min_entry.get().strip() else 0
+            hcp_hi = int(self.hcp_max_entry.get()) if self.hcp_max_entry.get().strip() else 40
         except ValueError:
-            target = None
+            hcp_lo, hcp_hi = 0, 40
         ace_target = None
-        if not self.ace_unlimited.get():
+        keycard_target = None
+        mode = self.ace_mode_var.get()
+        if mode == 'A 的数量':
             try:
                 ace_target = int(self.ace_entry.get())
             except ValueError:
                 pass
+        elif mode == '关键张':
+            try:
+                keycard_target = int(self.keycard_entry.get())
+            except ValueError:
+                pass
+        shape_min_v = [0] * 4
+        shape_max_v = [13] * 4
         shape_valid = True
         try:
-            shape = [int(e.get()) for e in self.shape_entries]
-            shape_sum = sum(shape)
-            shape_valid = (shape_sum == 13 and all(s >= 0 for s in shape))
+            for s in range(4):
+                mn = self.shape_min_entries[s].get().strip()
+                mx = self.shape_max_entries[s].get().strip()
+                shape_min_v[s] = int(mn) if mn else 0
+                shape_max_v[s] = int(mx) if mx else 13
         except ValueError:
             shape_valid = False
-            shape = None
+
+        trump_s = SUITS.index(self.trump_suit_var.get())
 
         for i, gw in enumerate(self.group_widgets):
             if i >= len(self.group_hcp_labels):
                 break
             must_hcp = 0
             must_ace = 0
+            must_key = 0
             must_cards = set()
             suit_counts = [0] * 4
             for si in range(4):
@@ -627,6 +858,9 @@ class BridgeApp:
                         suit_counts[si] += 1
                         if is_ace(cid):
                             must_ace += 1
+                            must_key += 1
+                        elif rank_of(cid) == 1 and si == trump_s:
+                            must_key += 1
             avoid_cards = set()
             for si in range(4):
                 for ri in range(len(gw['avoid_vars'][si])):
@@ -636,6 +870,7 @@ class BridgeApp:
             avail_pool = []
             avail_hcp = 0
             avail_ace = 0
+            avail_key = 0
             for s in range(4):
                 for r in HONOR_RANKS:
                     cid = card_id(s, r)
@@ -645,28 +880,33 @@ class BridgeApp:
                     avail_hcp += hcp_of(cid)
                     if is_ace(cid):
                         avail_ace += 1
+                        avail_key += 1
+                    elif rank_of(cid) == 1 and s == trump_s:
+                        avail_key += 1
 
             suit_errs = []
             if shape_valid:
                 for s in range(4):
-                    if suit_counts[s] > shape[s]:
-                        suit_errs.append(f"{SUITS[s]}需≤{shape[s]}")
+                    if suit_counts[s] > shape_max_v[s]:
+                        suit_errs.append(f"{SUITS[s]}需≤{shape_max_v[s]}")
 
             lbl = self.group_hcp_labels[i]
             parts = [f"已选HCP={must_hcp}"]
-            if target is not None:
-                diff = target - must_hcp
-                parts.append(f"可选HCP≤{diff}")
+            diff_hi = hcp_hi - must_hcp
+            if diff_hi >= 0:
+                parts.append(f"可选HCP≤{diff_hi}")
             if ace_target is not None:
-                parts.append(f"已选A={must_ace} 可选A={avail_ace}")
+                parts.append(f"A: {must_ace}/{ace_target}")
+            if keycard_target is not None:
+                parts.append(f"关键张: {must_key}/{keycard_target}")
             color = '#555'
-            if target is not None and must_hcp > target:
+            if must_hcp > hcp_hi:
                 color = '#b91c1c'
                 parts.append("HCP超限!")
             elif suit_errs:
                 color = '#b91c1c'
                 parts.append("花色超限:" + ','.join(suit_errs))
-            elif target is not None and must_hcp == target:
+            elif must_hcp >= hcp_lo and must_hcp <= hcp_hi:
                 color = '#15803d'
             lbl.config(text=' '.join(parts), foreground=color)
 
@@ -688,23 +928,58 @@ class BridgeApp:
         if len(self.excluded) != 13:
             messagebox.showwarning("提示", "请先在 Step 1 排除 13 张牌")
             return None
+        is_mini = (self.bridge_type_var.get() == 'mini')
         try:
-            shape = [int(e.get()) for e in self.shape_entries]
-            hcp = int(self.hcp_entry.get())
-            if sum(shape) != 13 or any(s < 0 for s in shape) or hcp < 0:
-                raise ValueError
+            shape_min_v = [int(e.get()) for e in self.shape_min_entries]
+            shape_max_v = [int(e.get()) for e in self.shape_max_entries]
+            hcp_lo = int(self.hcp_min_entry.get())
+            hcp_hi = int(self.hcp_max_entry.get())
+            if is_mini:
+                if any(m != M for m, M in zip(shape_min_v, shape_max_v)):
+                    raise ValueError
+                shape_sum = sum(shape_min_v)
+                if shape_sum != 13:
+                    raise ValueError
+                if hcp_lo != hcp_hi:
+                    raise ValueError
+            else:
+                if sum(shape_min_v) > 13 or sum(shape_max_v) < 13:
+                    raise ValueError
         except ValueError:
-            messagebox.showwarning("提示", "请先填写正确的牌型(四数和=13)和 HCP")
+            if is_mini:
+                messagebox.showwarning("提示", "迷你桥牌：牌型需精确值且和=13，HCP需精确值")
+            else:
+                messagebox.showwarning("提示", "定约桥牌：牌型范围需覆盖13张，HCP需填写")
             return None
-        if self.ace_unlimited.get():
-            ace_min, ace_max = 0, 4
-        else:
+
+        mode = self.ace_mode_var.get()
+        ace_min, ace_max = 0, 4
+        keycard_min, keycard_max = 0, 4
+        trump_suit = -1
+        if mode == 'A 的数量':
             try:
-                av = int(self.ace_entry.get())
-                ace_min = ace_max = av
+                v = int(self.ace_entry.get())
+                ace_min = ace_max = v
             except ValueError:
-                ace_min, ace_max = 0, 4
-        results = enumerate_all(self.excluded, shape, hcp, ace_min, ace_max)
+                pass
+        elif mode == '关键张':
+            try:
+                v = int(self.keycard_entry.get())
+                keycard_min = keycard_max = v
+                trump_suit = SUITS.index(self.trump_suit_var.get())
+            except ValueError:
+                pass
+
+        controls = self._controls_to_tuple()
+
+        results = enumerate_all(
+            self.excluded, shape_min_v, shape_max_v,
+            hcp_lo, hcp_hi,
+            ace_min, ace_max,
+            keycard_min, keycard_max,
+            trump_suit,
+            controls,
+        )
         return results
 
     def _render_samples(self, title, matched, total_w, total_B, hit_union, extra_text="",
@@ -721,11 +996,14 @@ class BridgeApp:
                     continue
                 key_cards.add(cid)
             key = frozenset(key_cards)
-            merged[key] = merged.get(key, 0) + w
+            entry = merged.setdefault(key, {'weight': 0, 'first_cards': cards_fs})
+            entry['weight'] += w
 
-        topN = sorted(merged.items(), key=lambda x: -x[1])[:self.sample_count]
-        my_shape = [int(e.get()) for e in self.shape_entries]
+        topN = sorted(merged.items(), key=lambda kv: -kv[1]['weight'])[:self.sample_count]
+        my_shape_lo = [int(e.get()) for e in self.shape_min_entries]
+        my_shape_hi = [int(e.get()) for e in self.shape_max_entries]
         is_step4 = mask_for_step4 is not None
+        is_complete = len(merged) <= self.sample_count
 
         win = tk.Toplevel(self.root)
         win.title(title)
@@ -744,26 +1022,42 @@ class BridgeApp:
         ttk.Label(row_f, text=header, font=("", 16, "bold"), foreground='#064').grid(
             row=0, column=0, columnspan=5 + extra_cols, sticky='w', pady=(0, 12))
 
-        ttk.Label(row_f, text="牌型:", font=("", 14, "bold")).grid(row=1, column=0, padx=8, sticky='w')
+        show_rate_cols = is_step4 and is_complete
+        if is_step4 and not is_complete:
+            ttk.Label(row_f,
+                      text=f"⚠ 仅展示 top {self.sample_count}（共 {len(merged):,} 种），未覆盖全部组合，无法分别填写成功率",
+                      foreground='#c00', font=("", 11, "bold")).grid(
+                row=1, column=0, columnspan=5 + extra_cols, sticky='w', pady=(0, 6))
+
+        header_row = 2 if (is_step4 and not is_complete) else 1
+
+        ttk.Label(row_f, text="牌型:", font=("", 14, "bold")).grid(row=header_row, column=0, padx=8, sticky='w')
         for s in range(4):
-            tk.Label(row_f, text=f"{SUITS[s]}{my_shape[s]}", fg=SUIT_COLORS[s],
-                     font=("", 18, "bold")).grid(row=1, column=s + 1, padx=8, sticky='')
-        if is_step4:
-            ttk.Label(row_f, text="权重", font=("", 12, "bold")).grid(row=1, column=5, padx=8, sticky='')
-            ttk.Label(row_f, text="成功率 %", font=("", 12, "bold")).grid(row=1, column=6, padx=8, sticky='')
-            ttk.Label(row_f, text="", width=2).grid(row=1, column=7)
-            ttk.Label(row_f, text="占比", font=("", 12, "bold")).grid(row=1, column=8, padx=8, sticky='')
+            if my_shape_lo[s] == my_shape_hi[s]:
+                txt = f"{SUITS[s]}{my_shape_lo[s]}"
+            else:
+                txt = f"{SUITS[s]}{my_shape_lo[s]}~{my_shape_hi[s]}"
+            tk.Label(row_f, text=txt, fg=SUIT_COLORS[s],
+                     font=("", 18, "bold")).grid(row=header_row, column=s + 1, padx=8, sticky='')
+        if show_rate_cols:
+            ttk.Label(row_f, text="权重", font=("", 12, "bold")).grid(row=header_row, column=5, padx=8, sticky='')
+            ttk.Label(row_f, text="成功率 %", font=("", 12, "bold")).grid(row=header_row, column=6, padx=8, sticky='')
+            ttk.Label(row_f, text="", width=2).grid(row=header_row, column=7)
+            ttk.Label(row_f, text="占比", font=("", 12, "bold")).grid(row=header_row, column=8, padx=8, sticky='')
 
         rate_vars = []
         saved_map = self.sample_rates.get(mask_for_step4, {}) if is_step4 else {}
-        for idx, (cards_fs, w_sum) in enumerate(topN):
-            sample_row = 2 + idx
+        for idx, (key_fs, entry) in enumerate(topN):
+            w_sum = entry['weight']
+            cards_fs = entry['first_cards']
+            sample_row = header_row + 1 + idx
             ttk.Label(row_f, text=str(idx + 1), width=3, font=("", 14)).grid(row=sample_row, column=0, padx=4, sticky='w')
             for s in range(4):
-                text = format_suit_display(cards_fs, s, my_shape[s], hit_union)
+                suit_count = sum(1 for c in cards_fs if suit_of(c) == s)
+                text = format_suit_display(cards_fs, s, suit_count, hit_union)
                 tk.Label(row_f, text=text, fg=SUIT_COLORS[s], font=("Consolas", 26, "bold")).grid(
                     row=sample_row, column=s + 1, padx=8, pady=6, sticky='')
-            if is_step4:
+            if show_rate_cols:
                 ttk.Label(row_f, text=f"{w_sum:,}", font=("", 12)).grid(row=sample_row, column=5, padx=8, sticky='')
                 ckey = ','.join(sorted(card_text(c) for c in cards_fs))
                 default_rate = saved_map.get(ckey, '100')
@@ -885,7 +1179,7 @@ class BridgeApp:
                 ttk.Label(row_f, text=f"{row_pct:.2f}%", font=("", 12), foreground='#555').grid(
                     row=sample_row, column=8, padx=8, sticky='')
 
-        bottom_row = 2 + len(topN)
+        bottom_row = header_row + 1 + len(topN)
         excluded_by_suit = []
         for s in range(4):
             cards = sorted([cid for cid in self.excluded if suit_of(cid) == s], key=lambda c: rank_of(c))
@@ -904,7 +1198,7 @@ class BridgeApp:
                 row=my_row, column=s + 1, padx=8, sticky='')
 
         btns_row = my_row + 1
-        if is_step4:
+        if show_rate_cols:
             result_lbl = ttk.Label(row_f, text="", font=("", 13, "bold"), foreground='#064')
             result_lbl.grid(row=btns_row, column=0, columnspan=6, sticky='w', padx=8, pady=(12, 0))
 
@@ -912,7 +1206,8 @@ class BridgeApp:
                 nonlocal total_w
                 twr = 0.0
                 new_map = {}
-                for i, ((_fs, w_sum), (rv, cards_fs)) in enumerate(zip(topN, rate_vars)):
+                for i, ((_key, entry), (rv, cards_fs)) in enumerate(zip(topN, rate_vars)):
+                    w_sum = entry['weight']
                     try:
                         r = float(rv.get())
                     except ValueError:
@@ -940,7 +1235,7 @@ class BridgeApp:
             ttk.Button(row_f, text="✓ 计算加权平均并写入右侧",
                        command=calc_and_write).grid(row=btns_row, column=6, columnspan=2, sticky='e', padx=8, pady=(12, 0))
 
-        ttk.Button(row_f, text="关闭", command=win.destroy).grid(row=btns_row + (1 if is_step4 else 0), column=0, columnspan=5 + extra_cols, pady=8)
+        ttk.Button(row_f, text="关闭", command=win.destroy).grid(row=btns_row + (1 if show_rate_cols else 0), column=0, columnspan=5 + extra_cols, pady=8)
 
     def _show_group_samples(self, idx):
         results = self._validate_and_enumerate()
@@ -1015,17 +1310,6 @@ class BridgeApp:
                              extra_text=f"(一个关心组都没命中)")
 
     # ── 动作 & 结果 ──
-    def _build_actions(self):
-        f = ttk.Frame(self.main_inner)
-        f.grid(row=3, column=0, columnspan=6, pady=6)
-        ttk.Button(f, text="💾 保存输入", command=self._save_inputs).pack(side='left', padx=4)
-        ttk.Button(f, text="📂 加载输入", command=self._load_inputs).pack(side='left', padx=4)
-        ttk.Separator(f, orient='vertical').pack(side='left', fill='y', padx=8)
-        ttk.Button(f, text="🔀 交叉分组", command=self._preview_cross).pack(side='left', padx=4)
-        ttk.Button(f, text="▶ 计算总成功率", command=self._do_calc).pack(side='left', padx=4)
-        ttk.Separator(f, orient='vertical').pack(side='left', fill='y', padx=8)
-        ttk.Button(f, text="📊 对手张数分布表", command=self._show_opponent_splits).pack(side='left', padx=4)
-
     def _show_copy_toast(self, preview=""):
         msg = "✓ 已复制到剪贴板"
         if preview:
@@ -1066,10 +1350,46 @@ class BridgeApp:
         widget.bind('<Double-Button-1>', _do_copy)
         widget.bind('<Button-3>', _do_copy)
 
+    def _bind_tooltip(self, widget, text):
+        tip_win = {'w': None}
+
+        def enter(ev):
+            if tip_win['w'] is not None:
+                return
+            tip_win['w'] = tw = tk.Toplevel(widget)
+            tw.wm_overrideredirect(True)
+            tw.wm_geometry(f"+{ev.x_root + 12}+{ev.y_root + 12}")
+            tk.Label(tw, text=text, background='#ffffe0', relief='solid',
+                     borderwidth=1, padx=4, pady=2, font=("", 9)).pack()
+
+        def leave(_ev):
+            if tip_win['w'] is not None:
+                tip_win['w'].destroy()
+                tip_win['w'] = None
+
+        widget.bind('<Enter>', enter)
+        widget.bind('<Leave>', leave)
+
+    @staticmethod
+    def _compress_hit_indices(hit):
+        sorted_indices = sorted(hit)
+        if not sorted_indices:
+            return "(无)"
+        parts = []
+        start = prev = sorted_indices[0]
+        for i in sorted_indices[1:]:
+            if i == prev + 1:
+                prev = i
+            else:
+                parts.append(f"{start + 1}-{prev + 1}" if start != prev else f"{start + 1}")
+                start = prev = i
+        parts.append(f"{start + 1}-{prev + 1}" if start != prev else f"{start + 1}")
+        return ','.join(parts)
+
     def _build_step4_rate(self):
         outer = self._make_collapsible(self.main_inner, " Step 4: 填写成功率 — 左栏选mask → 自动生成最简式，或右栏直接写表达式 ", row=4)
         outer.columnconfigure(0, weight=0, minsize=300)
-        outer.columnconfigure(1, weight=1)
+        outer.columnconfigure(1, weight=1, minsize=600)
 
         left_wrap = ttk.LabelFrame(outer, text="未覆盖原子事件 (可多选)", padding=4)
         left_wrap.grid(row=0, column=0, sticky='nsew', padx=(0, 4))
@@ -1082,10 +1402,10 @@ class BridgeApp:
         left_canvas.create_window((0, 0), window=self.step4_left, anchor='nw')
 
         def _on_left_configure(ev):
-            left_canvas.configure(scrollregion=left_canvas.bbox('all'), width=ev.width)
+            left_canvas.configure(scrollregion=(0, 0, ev.width, ev.height))
 
         def _on_left_canvas_configure(ev):
-            left_canvas.create_window((0, 0), window=self.step4_left, anchor='nw')
+            left_canvas.itemconfigure(left_canvas.find_withtag('all')[0], width=ev.width)
             left_canvas.configure(scrollregion=left_canvas.bbox('all'))
 
         self.step4_left.bind('<Configure>', _on_left_configure)
@@ -1107,25 +1427,8 @@ class BridgeApp:
 
         right_wrap = ttk.LabelFrame(outer, text="合并规则 (表达式 + 成功率)", padding=4)
         right_wrap.grid(row=0, column=1, sticky='nsew', padx=(4, 0))
-        right_canvas = tk.Canvas(right_wrap, highlightthickness=0, borderwidth=0)
-        right_vsb = ttk.Scrollbar(right_wrap, orient='vertical', command=right_canvas.yview)
-        right_canvas.configure(yscrollcommand=right_vsb.set)
-        right_canvas.pack(side='left', fill='both', expand=True)
-        right_vsb.pack(side='right', fill='y')
-        self.step4_right = ttk.Frame(right_canvas)
-        right_canvas.create_window((0, 0), window=self.step4_right, anchor='nw')
-
-        def _on_right_configure(ev):
-            right_canvas.configure(scrollregion=right_canvas.bbox('all'), width=ev.width)
-
-        def _on_right_canvas_configure(ev):
-            right_canvas.create_window((0, 0), window=self.step4_right, anchor='nw')
-            right_canvas.configure(scrollregion=right_canvas.bbox('all'))
-
-        self.step4_right.bind('<Configure>', _on_right_configure)
-        right_canvas.bind('<Configure>', _on_right_canvas_configure)
-        self._step4_right_canvas = right_canvas
-        _bind_wheel(right_canvas, self.step4_right)
+        self.step4_right = ttk.Frame(right_wrap)
+        self.step4_right.pack(fill='both', expand=True)
 
         bottom = ttk.Frame(outer)
         bottom.grid(row=1, column=0, columnspan=2, sticky='we', pady=(6, 0))
@@ -1171,10 +1474,16 @@ class BridgeApp:
             })
         return {
             'excluded': sorted(card_text(c) for c in self.excluded),
-            'shape': [e.get() for e in self.shape_entries],
-            'hcp': self.hcp_entry.get(),
-            'ace_unlimited': self.ace_unlimited.get(),
+            'bridge_type': self.bridge_type_var.get(),
+            'shape_min': [e.get() for e in self.shape_min_entries],
+            'shape_max': [e.get() for e in self.shape_max_entries],
+            'hcp_min': self.hcp_min_entry.get(),
+            'hcp_max': self.hcp_max_entry.get(),
+            'ace_mode': self.ace_mode_var.get(),
             'ace': self.ace_entry.get(),
+            'keycard': self.keycard_entry.get(),
+            'trump_suit': self.trump_suit_var.get(),
+            'controls': [cb.get() for cb in self.controls_vars],
             'groups': groups_data,
             'else_rate': self.else_rate_entry.get(),
             'sample_count': self.sample_count,
@@ -1204,19 +1513,84 @@ class BridgeApp:
             if cid not in self.excluded:
                 self._toggle_excl(cid)
 
-        shape = data.get('shape', ['', '', '', ''])
-        for i, v in enumerate(shape):
-            if i < len(self.shape_entries):
-                self.shape_entries[i].delete(0, 'end')
-                self.shape_entries[i].insert(0, str(v))
+        for s in range(4):
+            self.shape_min_entries[s].config(state='normal')
+            self.shape_max_entries[s].config(state='normal')
+        self.hcp_min_entry.config(state='normal')
+        self.hcp_max_entry.config(state='normal')
+        for cb in self.controls_widgets:
+            cb.config(state='readonly')
+        for w in (self.ace_mode_combo, self.keycard_entry):
+            if w is not None:
+                w.config(state='normal')
 
-        self.hcp_entry.delete(0, 'end')
-        self.hcp_entry.insert(0, str(data.get('hcp', '')))
+        shape_min_data = data.get('shape_min', [''] * 4)
+        shape_max_data = data.get('shape_max', [''] * 4)
+        shape_old = data.get('shape')
+        for i in range(4):
+            self.shape_min_entries[i].delete(0, 'end')
+            self.shape_max_entries[i].delete(0, 'end')
+            if shape_min_data[i] or shape_max_data[i]:
+                self.shape_min_entries[i].insert(0, str(shape_min_data[i]))
+                self.shape_max_entries[i].insert(0, str(shape_max_data[i]))
+            elif shape_old and i < len(shape_old) and shape_old[i]:
+                self.shape_min_entries[i].insert(0, str(shape_old[i]))
+                self.shape_max_entries[i].insert(0, str(shape_old[i]))
 
-        self.ace_unlimited.set(data.get('ace_unlimited', True))
-        self._ace_toggle()
+        hcp_min_data = data.get('hcp_min', '')
+        hcp_max_data = data.get('hcp_max', '')
+        hcp_old = data.get('hcp', '')
+        self.hcp_min_entry.delete(0, 'end')
+        self.hcp_max_entry.delete(0, 'end')
+        if hcp_min_data or hcp_max_data:
+            self.hcp_min_entry.insert(0, str(hcp_min_data))
+            self.hcp_max_entry.insert(0, str(hcp_max_data))
+        elif hcp_old:
+            self.hcp_min_entry.insert(0, str(hcp_old))
+            self.hcp_max_entry.insert(0, str(hcp_old))
+
+        ace_mode = data.get('ace_mode')
+        if ace_mode is None:
+            ace_unl = data.get('ace_unlimited')
+            ace_v = data.get('ace', '')
+            if ace_unl or not ace_v:
+                ace_mode = '不限'
+            else:
+                ace_mode = 'A 的数量'
+        elif ace_mode == 'unlimited':
+            ace_mode = '不限'
+        elif ace_mode == 'aces':
+            ace_mode = 'A 的数量'
+        elif ace_mode == 'keycards':
+            ace_mode = '关键张'
+        self.ace_mode_var.set(ace_mode)
+        self._on_ace_mode_change()
         self.ace_entry.delete(0, 'end')
         self.ace_entry.insert(0, str(data.get('ace', '')))
+        self.keycard_entry.delete(0, 'end')
+        self.keycard_entry.insert(0, str(data.get('keycard', '')))
+        self.trump_suit_var.set(data.get('trump_suit', SUITS[0]))
+
+        for i, cb in enumerate(self.controls_vars):
+            controls_data = data.get('controls')
+            if controls_data and i < len(controls_data):
+                v = controls_data[i]
+                if isinstance(v, bool):
+                    cb.set('有' if v else '不限')
+                elif v == 1:
+                    cb.set('有')
+                elif v == -1:
+                    cb.set('无')
+                elif v in ('不限', '有', '无'):
+                    cb.set(v)
+                else:
+                    cb.set('不限')
+            else:
+                cb.set('不限')
+
+        bt = data.get('bridge_type', 'mini')
+        self.bridge_type_var.set(bt)
+        self._on_bridge_type_change()
 
         for _ in range(len(data.get('groups', [])) - 1):
             self._add_group()
@@ -1280,12 +1654,21 @@ class BridgeApp:
     def _clear_all(self):
         for cid in list(self.excluded):
             self._toggle_excl(cid)
-        for e in self.shape_entries:
+        for e in self.shape_min_entries:
             e.delete(0, 'end')
-        self.hcp_entry.delete(0, 'end')
+        for e in self.shape_max_entries:
+            e.delete(0, 'end')
+        self.hcp_min_entry.delete(0, 'end')
+        self.hcp_max_entry.delete(0, 'end')
         self.ace_entry.delete(0, 'end')
-        self.ace_unlimited.set(True)
-        self._ace_toggle()
+        self.keycard_entry.delete(0, 'end')
+        self.ace_mode_var.set('不限')
+        self._on_ace_mode_change()
+        for cb in self.controls_vars:
+            cb.set('不限')
+        self.trump_suit_var.set(SUITS[0])
+        self.bridge_type_var.set('mini')
+        self._on_bridge_type_change()
         while self.n_groups_ui > 1:
             last = self.group_widgets.pop()
             last['frame'].destroy()
@@ -1318,10 +1701,14 @@ class BridgeApp:
         self._mark_dirty()
 
     def _bind_auto_save(self):
-        for e in self.shape_entries:
+        for e in self.shape_min_entries:
             e.bind('<KeyRelease>', lambda ev: self._mark_dirty())
-        self.hcp_entry.bind('<KeyRelease>', lambda ev: self._mark_dirty())
+        for e in self.shape_max_entries:
+            e.bind('<KeyRelease>', lambda ev: self._mark_dirty())
+        self.hcp_min_entry.bind('<KeyRelease>', lambda ev: self._mark_dirty())
+        self.hcp_max_entry.bind('<KeyRelease>', lambda ev: self._mark_dirty())
         self.ace_entry.bind('<KeyRelease>', lambda ev: self._mark_dirty())
+        self.keycard_entry.bind('<KeyRelease>', lambda ev: self._mark_dirty())
         self.else_rate_entry.bind('<KeyRelease>', lambda ev: self._mark_dirty())
         self.sample_count_entry.bind('<KeyRelease>', lambda ev: self._mark_dirty())
 
@@ -1382,9 +1769,9 @@ class BridgeApp:
     # ── 收集关心组 ──
     def _collect_groups(self):
         try:
-            shape = [int(e.get()) for e in self.shape_entries]
+            shape_max_v = [int(e.get()) if e.get().strip() else 13 for e in self.shape_max_entries]
         except ValueError:
-            messagebox.showerror("错误", "牌型输入无效")
+            messagebox.showerror("错误", "牌型上限输入无效")
             return None
         groups = []
         for gi, gw in enumerate(self.group_widgets):
@@ -1406,8 +1793,8 @@ class BridgeApp:
                 return None
             bad = []
             for s in range(4):
-                if suit_counts[s] > shape[s]:
-                    bad.append(f"{SUITS[s]}选了{suit_counts[s]}张但牌型只有{shape[s]}张")
+                if suit_counts[s] > shape_max_v[s]:
+                    bad.append(f"{SUITS[s]}选了{suit_counts[s]}张但上限只有{shape_max_v[s]}张")
             if bad:
                 messagebox.showerror("错误", f"G{gi+1} 不合法: " + "; ".join(bad))
                 return None
@@ -1420,29 +1807,35 @@ class BridgeApp:
             messagebox.showerror("错误", "请先选择正好 13 张排除牌")
             return None
         try:
-            shape = [int(e.get()) for e in self.shape_entries]
-            if sum(shape) != 13 or any(s < 0 or s > 13 for s in shape):
+            shape_min_v = [int(e.get()) for e in self.shape_min_entries]
+            shape_max_v = [int(e.get()) for e in self.shape_max_entries]
+            if sum(shape_min_v) > 13 or sum(shape_max_v) < 13:
+                raise ValueError
+            hcp_lo = int(self.hcp_min_entry.get())
+            hcp_hi = int(self.hcp_max_entry.get())
+            if hcp_lo < 0 or hcp_hi < hcp_lo:
                 raise ValueError
         except ValueError:
-            messagebox.showerror("错误", "牌型输入无效 (四张之和=13)")
+            messagebox.showerror("错误", "基本约束输入无效")
             return None
-        try:
-            hcp = int(self.hcp_entry.get())
-            if hcp < 0:
-                raise ValueError
-        except ValueError:
-            messagebox.showerror("错误", "HCP 必须是非负整数")
-            return None
-        if self.ace_unlimited.get():
-            ace_min, ace_max = 0, 4
-        else:
+        mode = self.ace_mode_var.get()
+        ace_min, ace_max = 0, 4
+        keycard_min, keycard_max = 0, 4
+        trump_suit = -1
+        if mode == 'A 的数量':
             try:
                 av = int(self.ace_entry.get())
-                if not (0 <= av <= 4):
-                    raise ValueError
                 ace_min = ace_max = av
             except ValueError:
-                messagebox.showerror("错误", "A 数必须是 0-4 的整数")
+                messagebox.showerror("错误", "A 数无效")
+                return None
+        elif mode == '关键张':
+            try:
+                kv = int(self.keycard_entry.get())
+                keycard_min = keycard_max = kv
+                trump_suit = SUITS.index(self.trump_suit_var.get())
+            except ValueError:
+                messagebox.showerror("错误", "关键张数无效")
                 return None
         try:
             else_r = float(self.else_rate_entry.get())
@@ -1453,10 +1846,21 @@ class BridgeApp:
         if collected is None:
             return None
         groups = collected
-        return shape, hcp, ace_min, ace_max, else_r, groups
+        controls = self._controls_to_tuple()
+        return (shape_min_v, shape_max_v, hcp_lo, hcp_hi,
+                ace_min, ace_max, keycard_min, keycard_max,
+                trump_suit, controls, else_r, groups)
 
-    def _run_enumeration(self, shape, hcp, ace_min, ace_max, groups, else_r):
-        results = enumerate_all(self.excluded, shape, hcp, ace_min, ace_max)
+    def _run_enumeration(self, shape_min_v, shape_max_v, hcp_lo, hcp_hi,
+                         ace_min, ace_max, keycard_min, keycard_max,
+                         trump_suit, controls, groups, else_r):
+        results = enumerate_all(
+            self.excluded, shape_min_v, shape_max_v,
+            hcp_lo, hcp_hi,
+            ace_min, ace_max,
+            keycard_min, keycard_max,
+            trump_suit, controls,
+        )
         total_B = sum(w for _, w in results)
         mask_w, total_B, mask_samples = compute_masked_weights(results, groups)
         atoms = compute_atomic_table(mask_w, total_B, else_r, len(groups))
@@ -1469,8 +1873,13 @@ class BridgeApp:
         v = self._validate_all()
         if v is None:
             return
-        shape, hcp, ace_min, ace_max, else_r, groups = v
-        total_B, mask_samples, atoms = self._run_enumeration(shape, hcp, ace_min, ace_max, groups, else_r)
+        (shape_min_v, shape_max_v, hcp_lo, hcp_hi,
+         ace_min, ace_max, keycard_min, keycard_max,
+         trump_suit, controls, else_r, groups) = v
+        total_B, mask_samples, atoms = self._run_enumeration(
+            shape_min_v, shape_max_v, hcp_lo, hcp_hi,
+            ace_min, ace_max, keycard_min, keycard_max,
+            trump_suit, controls, groups, else_r)
         self.atoms = atoms
         self.mask_samples = mask_samples
         self.groups = groups
@@ -1552,8 +1961,7 @@ class BridgeApp:
                 continue
             mask_str = f"{a['mask']:0{ng}b}"
             prob_str = f"{a['prob'] * 100:.2f}%"
-            hit_text = "(无)" if a['mask'] == 0 else \
-                ' + '.join(f'G{i + 1}' for i in a['hit'])
+            hit_text = "(无)" if a['mask'] == 0 else self._compress_hit_indices(a['hit'])
 
             hit_union = frozenset()
             if self.groups:
@@ -1588,6 +1996,7 @@ class BridgeApp:
             w_hit = ttk.Label(c, text=hit_text, anchor='w')
             w_hit.grid(row=r, column=3, sticky='w', padx=(6, 4))
             self._bind_copy(w_hit)
+            self._bind_tooltip(w_hit, hit_text)
             row_widgets.append(w_hit)
             w_combo = ttk.Label(c, text=str(combo_n), anchor='center', foreground='#555')
             w_combo.grid(row=r, column=4, sticky='ew', padx=(6, 4))
@@ -1612,22 +2021,19 @@ class BridgeApp:
                       foreground='#888', font=("", 8, "italic")).pack(anchor='w', pady=(2, 0))
 
         rc = ttk.Frame(self.step4_right)
-        rc.pack(fill='both', expand=True)
-        rc.columnconfigure(0, weight=0, minsize=150)
-        rc.columnconfigure(1, weight=0, minsize=70)
-        rc.columnconfigure(2, weight=1)
-        rc.columnconfigure(3, weight=0, minsize=38)
-        rc.columnconfigure(4, weight=0, minsize=38)
-        rc.columnconfigure(5, weight=0, minsize=72)
+        rc.pack(fill='x')
+        rc.columnconfigure(0, weight=1)
+        rc.columnconfigure(1, weight=0)
+        rc.columnconfigure(2, weight=0)
 
         ttk.Label(rc, text="表达式", anchor='w', font=("", 9, "bold")).grid(row=0, column=0, sticky='w')
         rate_header = ttk.Frame(rc)
         rate_header.grid(row=0, column=1, padx=2, sticky='w')
         ttk.Label(rate_header, text="成功率", anchor='w', font=("", 9, "bold")).pack(side='left')
         ttk.Label(rc, text="覆盖", anchor='w', font=("", 9, "bold")).grid(row=0, column=2, sticky='w')
-        ttk.Label(rc, text="详情", anchor='center', font=("", 9, "bold")).grid(row=0, column=3, sticky='ew')
-        ttk.Label(rc, text="大牌", anchor='center', font=("", 9, "bold")).grid(row=0, column=4, sticky='ew')
-        ttk.Label(rc, text="▲▼", anchor='center', font=("", 9, "bold")).grid(row=0, column=5, sticky='ew')
+        ttk.Label(rc, text="详情", anchor='center', font=("", 9, "bold")).grid(row=0, column=3, sticky='')
+        ttk.Label(rc, text="大牌", anchor='center', font=("", 9, "bold")).grid(row=0, column=4, sticky='')
+        ttk.Label(rc, text="▲▼", anchor='center', font=("", 9, "bold")).grid(row=0, column=5, sticky='')
 
         pending = getattr(self, '_pending_merge_rules', None)
         if pending:
@@ -1644,19 +2050,19 @@ class BridgeApp:
             expr_entry = ttk.Entry(rc, textvariable=rule['expr_var'])
             expr_entry.grid(row=r, column=0, sticky='we')
             rate_frame = ttk.Frame(rc)
-            rate_frame.grid(row=r, column=1, padx=2, sticky='we')
+            rate_frame.grid(row=r, column=1, padx=2, sticky='')
             rate_entry = ttk.Entry(rate_frame, textvariable=rule['rate_var'], width=10)
             rate_entry.pack(side='left', fill='x', expand=True)
             tk.Button(rate_frame, text="🧮", width=3, relief='flat', bd=1,
                       command=lambda idx=i, rv=rule['rate_var']: self._open_rate_calc(idx, rv)).pack(side='left', padx=(2, 0))
             rule['coverage_lbl'] = ttk.Label(rc, text="", foreground='#555')
-            rule['coverage_lbl'].grid(row=r, column=2, padx=2, sticky='we')
+            rule['coverage_lbl'].grid(row=r, column=2, padx=2, sticky='')
             self._bind_copy(rule['coverage_lbl'])
 
             ttk.Button(rc, text="详情", width=4,
-                       command=lambda idx=i: self._show_rule_coverage_detail(idx)).grid(row=r, column=3, sticky='ew')
+                       command=lambda idx=i: self._show_rule_coverage_detail(idx)).grid(row=r, column=3, sticky='')
             ttk.Button(rc, text="大牌", width=4,
-                       command=lambda idx=i: self._show_merge_rule_samples(idx)).grid(row=r, column=4, sticky='ew')
+                       command=lambda idx=i: self._show_merge_rule_samples(idx)).grid(row=r, column=4, sticky='')
 
             btn_row = ttk.Frame(rc)
             btn_row.grid(row=r, column=5, sticky='w')
@@ -1672,7 +2078,6 @@ class BridgeApp:
             rule['rate_var'].trace_add('write', lambda *_: (self._step4_refresh(), self._mark_dirty()))
 
         self.step4_right.update_idletasks()
-        self._step4_right_canvas.yview_moveto(1.0)
 
     def _step4_refresh(self):
         if not self.atoms:
@@ -1734,9 +2139,12 @@ class BridgeApp:
 
         rule = self.merge_rules[rule_idx]
         try:
-            shape = [int(e.get()) for e in self.shape_entries]
+            shape_lo = [int(e.get()) if e.get().strip() else 0 for e in self.shape_min_entries]
+            shape_hi = [int(e.get()) if e.get().strip() else 13 for e in self.shape_max_entries]
         except ValueError:
-            shape = [0, 0, 0, 0]
+            shape_lo = [0, 0, 0, 0]
+            shape_hi = [13, 13, 13, 13]
+        shape = [(shape_lo[s] + shape_hi[s]) // 2 for s in range(4)]
         so = [13 - shape[s] for s in range(4)]
 
         n_vars = len(self.groups)
@@ -2191,7 +2599,7 @@ class BridgeApp:
             for ri, m in enumerate(actual_hit, start=1):
                 a = atom_by_mask.get(m, {})
                 hit = a.get('hit', [])
-                hit_text = "(无)" if not hit else ' + '.join(f'G{i+1}' for i in hit)
+                hit_text = self._compress_hit_indices(hit)
                 ttk.Label(mid_frame, text=f"{m:0{n_vars}b}", width=10).grid(row=ri, column=0, padx=4, sticky='w')
                 ttk.Label(mid_frame, text=f"{a.get('prob', 0)*100:.4f}%", width=12).grid(row=ri, column=1, padx=4, sticky='e')
                 ttk.Label(mid_frame, text=hit_text).grid(row=ri, column=2, padx=4, sticky='w')
@@ -2254,22 +2662,28 @@ class BridgeApp:
         matched = []
         total_w = 0
         hit_union = frozenset()
-        for m in masks:
+        hit_text_parts = []
+        for m in sorted(masks):
             for cards_fs, w in self.mask_samples.get(m, []):
                 matched.append((cards_fs, w))
                 total_w += w
+            hit_indices = []
             if self.groups:
                 for i in range(len(self.groups)):
                     if (m >> i) & 1:
                         g = self.groups[i]
                         hit_union |= g.get('must_have', frozenset()) | g.get('avoid', frozenset())
+                        hit_indices.append(i)
+            hit_text_parts.append(
+                f"mask={m:0{len(self.groups or [])}b}: {self._compress_hit_indices(hit_indices)}"
+            )
         if not matched:
             messagebox.showinfo("样例", "没有大牌组合样例")
             return
 
         total_B = sum(ww for ml in self.mask_samples.values() for _, ww in ml)
         title = f"大牌示例 — {title_suffix}" if title_suffix else "大牌示例"
-        extra = f"覆盖 {len(masks)} 个mask"
+        extra = "覆盖 %d 个mask: %s" % (len(masks), ' ｜ '.join(hit_text_parts)) if hit_text_parts else ""
         mask_for_step4 = masks.copy() if len(masks) == 1 else None
         n_vars = len(self.groups) if self.groups else None
         self._render_samples(title, matched, total_w, total_B, hit_union, extra_text=extra,

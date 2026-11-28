@@ -13,16 +13,18 @@ total_comb = comb(remaining, 13)
 print(f'剩余可用牌: {remaining}, C({remaining},13)={total_comb:,}')
 
 shape = [3, 2, 4, 4]
-results = enumerate_all(excl, shape, 12, 0, 4, set())
+results = enumerate_all(excl, shape, shape, 12, 12, 0, 4)
 total_B = sum(w for _, w in results)
 print(f'结果数: {len(results)}, |B| = {total_B:,}')
 print(f'占全集: {total_B / total_comb * 100:.6f}%')
 
-groups = [frozenset([card_id(1,0), card_id(1,1)]), frozenset([card_id(2,0)])]
-group_rates = [70.0, 50.0]
+groups = [
+    {'must_have': frozenset([card_id(1,0), card_id(1,1)]), 'avoid': frozenset()},
+    {'must_have': frozenset([card_id(2,0)]), 'avoid': frozenset()},
+]
 
-mask_w, _ = compute_masked_weights(results, groups)
-atoms = compute_atomic_table(mask_w, total_B, group_rates, 0.0, 2)
+mask_w, total_B_2, mask_samples = compute_masked_weights(results, groups)
+atoms = compute_atomic_table(mask_w, total_B, 0.0, 2)
 
 print()
 print('原子事件分解 (条件概率，分母=|B|):')
