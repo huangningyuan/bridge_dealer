@@ -748,7 +748,7 @@ class BridgeApp:
                     calc_win.title("公式计算器")
                     calc_win.transient(win)
                     calc_win.grab_set()
-                    calc_win.geometry("640x260")
+                    calc_win.geometry("720x400")
                     vars_hint = (
                         f"通用变量:  w={_w}  tw={_tw}  tb={_tb}  pct(%)={_pct:.4f}\n"
                         f"我方花色:  s_spades={_suits[0]}  s_hearts={_suits[1]}  "
@@ -757,23 +757,31 @@ class BridgeApp:
                         f"so_diamonds={13-_suits[2]}  so_clubs={13-_suits[3]}\n"
                         f"分布函数(双边合并):  exact_dist(s_out, a)  not_worse(s_out, a)\n"
                         f"  例: exact_dist(6,3)≈35.53% (3-3), exact_dist(6,2)≈48.45% (2-4/4-2)\n"
-                        f"      not_worse(6,2)=64.37% (cum 0-6+1-5+2-4)\n"
+                        f"      not_worse(6,2)≈83.98% (cum 2-4+3-3, 至少像2-4一样平均)\n"
                         f"常用函数: sqrt, log, comb, fact, abs, min, max, sum, pi, e\n"
                         f"结果应为 [0,1]，自动 ×100 填入成功率"
                     )
+                    btn_bar = ttk.Frame(calc_win)
+                    btn_bar.pack(side='bottom', fill='x', padx=14, pady=(6, 14))
+                    status_lbl = ttk.Label(calc_win, text="", foreground='#c00', font=("", 11))
+                    status_lbl.pack(side='bottom', fill='x', padx=14, pady=(0, 4))
                     ttk.Label(calc_win, text=vars_hint, justify='left',
-                              foreground='#555').pack(fill='x', padx=14, pady=(12, 6))
-                    ttk.Label(calc_win, text="公式:", font=("", 11, "bold")).pack(anchor='w', padx=14)
+                              foreground='#555').pack(side='top', fill='x', padx=14, pady=(12, 6))
+                    ttk.Label(calc_win, text="公式 (回车换行, Ctrl+Enter 提交):", font=("", 11, "bold")).pack(side='top', anchor='w', padx=14)
                     try:
                         _init_f01 = f"{float(_rv.get()) / 100:.6g}"
                     except ValueError:
                         _init_f01 = "1.0"
-                    expr_var = tk.StringVar(value=_init_f01)
-                    entry = ttk.Entry(calc_win, textvariable=expr_var, font=("Consolas", 13))
-                    entry.pack(fill='x', padx=14, pady=(0, 4))
-                    entry.focus_set()
-                    status_lbl = ttk.Label(calc_win, text="", foreground='#c00', font=("", 11))
-                    status_lbl.pack(fill='x', padx=14, pady=(0, 4))
+                    text_frame = ttk.Frame(calc_win)
+                    text_frame.pack(fill='both', expand=True, padx=14, pady=(0, 4))
+                    text_widget = tk.Text(text_frame, height=8, font=("Consolas", 13),
+                                          wrap='none', undo=True)
+                    text_widget.pack(side='left', fill='both', expand=True)
+                    text_vsb = ttk.Scrollbar(text_frame, orient='vertical', command=text_widget.yview)
+                    text_vsb.pack(side='right', fill='y')
+                    text_widget.configure(yscrollcommand=text_vsb.set)
+                    text_widget.insert('1.0', _init_f01)
+                    text_widget.focus_set()
 
                     def _build_vmap():
                         return {
@@ -789,9 +797,13 @@ class BridgeApp:
                             'exact_dist': exact_dist, 'not_worse': not_worse,
                         }
 
+                    def _get_expr():
+                        return text_widget.get('1.0', 'end').strip()
+
                     def _do_eval(show_close=False):
+                        expr = _get_expr()
                         try:
-                            raw = _safe_eval_expr(expr_var.get(), _build_vmap())
+                            raw = _safe_eval_expr(expr, _build_vmap())
                         except Exception as ex:
                             status_lbl.config(text=f"❌ 计算失败: {ex}", foreground='#c00')
                             return
@@ -812,8 +824,9 @@ class BridgeApp:
                         _do_eval(show_close=False)
 
                     def do_calc_close(_rv2=_rv):
+                        expr = _get_expr()
                         try:
-                            raw = _safe_eval_expr(expr_var.get(), _build_vmap())
+                            raw = _safe_eval_expr(expr, _build_vmap())
                         except Exception as ex:
                             status_lbl.config(text=f"❌ 计算失败: {ex}", foreground='#c00')
                             return
@@ -825,11 +838,13 @@ class BridgeApp:
                         _rv.set(f"{f01 * 100:.4f}")
                         calc_win.destroy()
 
-                    btn_bar = ttk.Frame(calc_win)
-                    btn_bar.pack(fill='x', padx=14, pady=(6, 14))
+                    def _on_ctrl_return(_e):
+                        do_calc_close()
+                        return 'break'
+
+                    text_widget.bind('<Control-Return>', _on_ctrl_return)
                     ttk.Button(btn_bar, text="计算并填入", command=do_calc_close).pack(side='right')
                     ttk.Button(btn_bar, text="预览", command=do_calc).pack(side='right', padx=6)
-                    entry.bind('<Return>', lambda _e: do_calc_close())
 
                 ttk.Button(row_f, text="🧮", width=3, command=_open_calc).grid(
                     row=sample_row, column=7, padx=2, sticky='')

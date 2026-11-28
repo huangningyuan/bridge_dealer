@@ -49,8 +49,8 @@ def exact_dist(s_out, a):
 
 
 def not_worse(s_out, a):
-    """不坏于分布: 双边概率 cum over a' ≤ min(a, s_out-a) 的概率 [0,1]
-    例: not_worse(6,2) ≈ 0-6+1-5+2-4 = 64.37%
+    """不坏于分布: 双边概率 cum over a' ≥ min(a, s_out-a) 的概率 [0,1]
+    例: not_worse(6,2) ≈ 2-4+3-3 = 83.98% (至少像 2-4/4-2 一样平均)
     短名: n_w"""
     s_out = int(s_out)
     a = int(a)
@@ -62,7 +62,7 @@ def not_worse(s_out, a):
         a = s_out
     a = min(a, s_out - a)
     row = _OPP_SPLIT_TABLE[s_out]
-    return sum(row[i] for i in row if i <= a)
+    return sum(row[i] for i in row if i >= a)
 
 
 # 把分布函数及其短名别名注册到安全数学函数表里, 供公式计算器直接使用
