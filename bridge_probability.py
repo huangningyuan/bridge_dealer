@@ -1,10 +1,30 @@
 import json
+import math
 import sys
 import tkinter as tk
 from itertools import combinations, product
 from math import comb
 from pathlib import Path
 from tkinter import ttk, messagebox, filedialog
+
+from bridge_cards import (
+    SUITS, SUIT_COLORS, RANK_LABELS, HCP_MAP, HONOR_RANKS, NON_HONOR_RANKS,
+    ACE_RANK, TEN_RANK, MAX_GROUPS,
+    SUIT_CHARS, RANK_CHARS, _RANK_CHAR_TO_IDX, _SUIT_CHAR_TO_IDX,
+    card_id, suit_of, rank_of, is_ace, card_text, format_suit_display,
+    card_from_text, is_ten, hcp_of, card_label,
+    SuitCandidate, enumerate_suit_candidates, enumerate_all,
+    compute_masked_weights, compute_atomic_table,
+)
+from bridge_logic import (
+    LogicExprParser, _eval_ast, _adjust_ast_for_delete, _ast_to_expr,
+    _parse_expr_to_ast, eval_logic_expr,
+    simplify_masks_to_expr,
+)
+from bridge_dist import (
+    _OPP_SPLIT_TABLE, _bridge_exact_dist, _bridge_not_worse,
+    _safe_eval_expr, _SAFE_MATH_FUNCS, _suit_counts,
+)
 
 if getattr(sys, 'frozen', False):
     _APP_DIR = Path(sys.executable).parent
@@ -13,526 +33,6 @@ else:
     _APP_DIR = Path(__file__).parent
     HANDS_DIR = _APP_DIR / "dist" / "hands"
 DEFAULT_SAVE = HANDS_DIR / "default.json"
-
-SUITS = ['♠', '♥', '♦', '♣']
-SUIT_COLORS = ['#000000', '#cc0000', '#cc0000', '#000000']
-RANK_LABELS = ['A', 'K', 'Q', 'J', '10', '9', '8', '7', '6', '5', '4', '3', '2']
-HCP_MAP = {0: 4, 1: 3, 2: 2, 3: 1, 4: 0}
-HONOR_RANKS = [0, 1, 2, 3, 4]
-NON_HONOR_RANKS = list(range(5, 13))
-ACE_RANK = 0
-TEN_RANK = 4
-MAX_GROUPS = 8
-
-
-def card_id(suit, rank):
-    return suit * 13 + rank
-
-
-def suit_of(cid):
-    return cid // 13
-
-
-def rank_of(cid):
-    return cid % 13
-
-
-def is_ace(cid):
-    return rank_of(cid) == ACE_RANK
-
-
-SUIT_CHARS = ['s', 'h', 'd', 'c']
-RANK_CHARS = ['A', 'K', 'Q', 'J', 'T', '9', '8', '7', '6', '5', '4', '3', '2']
-_RANK_CHAR_TO_IDX = {c: i for i, c in enumerate(RANK_CHARS)}
-_SUIT_CHAR_TO_IDX = {c: i for i, c in enumerate(SUIT_CHARS)}
-
-
-def card_text(cid):
-    return SUIT_CHARS[suit_of(cid)] + RANK_CHARS[rank_of(cid)]
-
-
-def format_suit_display(cards_fs, suit, total_in_suit, hit_union=frozenset()):
-    honor_chars = []
-    for r in HONOR_RANKS:
-        cid = suit * 13 + r
-        if cid in cards_fs:
-            if r == TEN_RANK and cid not in hit_union:
-                continue
-            honor_chars.append(RANK_LABELS[r])
-    small_n = max(0, total_in_suit - len(honor_chars))
-    parts = honor_chars + ['x'] * small_n
-    return ' '.join(parts) if parts else '—'
-
-
-def card_from_text(txt):
-    if len(txt) != 2:
-        raise ValueError(f"无效牌张: {txt}")
-    s = _SUIT_CHAR_TO_IDX[txt[0].lower()]
-    r = _RANK_CHAR_TO_IDX[txt[1].upper()]
-    return card_id(s, r)
-
-
-def is_ten(cid):
-    return rank_of(cid) == TEN_RANK
-
-
-def hcp_of(cid):
-    return HCP_MAP.get(rank_of(cid), 0)
-
-
-def card_label(cid):
-    return SUITS[suit_of(cid)] + RANK_LABELS[rank_of(cid)]
-
-
-class SuitCandidate:
-    __slots__ = ('honor_set', 'honor_hcp', 'ace_count', 'fill_weight')
-
-    def __init__(self, honor_set, honor_hcp, ace_count, fill_weight):
-        self.honor_set = honor_set
-        self.honor_hcp = honor_hcp
-        self.ace_count = ace_count
-        self.fill_weight = fill_weight
-
-
-def enumerate_suit_candidates(excluded_cards, suit, shape_suit):
-    available_honors = []
-    small_count = 0
-    for rank in range(13):
-        cid = card_id(suit, rank)
-        if cid in excluded_cards:
-            continue
-        if rank in HONOR_RANKS:
-            available_honors.append(cid)
-        else:
-            small_count += 1
-
-    result = []
-    k_max = min(len(available_honors), shape_suit)
-    for k in range(k_max + 1):
-        fill_count = shape_suit - k
-        if fill_count < 0 or fill_count > small_count:
-            continue
-        fill_w = comb(small_count, fill_count)
-        for subset in combinations(available_honors, k):
-            h_set = frozenset(subset)
-            h_hcp = sum(hcp_of(c) for c in subset)
-            h_ace = sum(1 for c in subset if is_ace(c))
-            result.append(SuitCandidate(h_set, h_hcp, h_ace, fill_w))
-    return result
-
-
-def enumerate_all(excluded_cards, shape, target_hcp, ace_min, ace_max):
-    suit_candidates = [enumerate_suit_candidates(excluded_cards, s, shape[s]) for s in range(4)]
-    results = []
-
-    def dfs(s, cur_hcp, cur_ace, cur_w, cur_cards):
-        if s == 4:
-            if cur_hcp != target_hcp:
-                return
-            if cur_ace < ace_min or cur_ace > ace_max:
-                return
-            results.append((cur_cards, cur_w))
-            return
-
-        for cand in suit_candidates[s]:
-            nh = cur_hcp + cand.honor_hcp
-            if nh > target_hcp:
-                continue
-            na = cur_ace + cand.ace_count
-            if na > ace_max:
-                continue
-            dfs(s + 1, nh, na, cur_w * cand.fill_weight, cur_cards | cand.honor_set)
-
-    dfs(0, 0, 0, 1, frozenset())
-    return results
-
-
-def compute_masked_weights(results, groups):
-    n = len(groups)
-    mask_w = {}
-    mask_samples = {}
-    total_B = 0
-    for cards_fs, w in results:
-        mask = 0
-        for i, g in enumerate(groups):
-            must_have = g.get('must_have', frozenset())
-            avoid = g.get('avoid', frozenset())
-            hit = must_have.issubset(cards_fs) and (avoid & cards_fs) == frozenset()
-            if hit:
-                mask |= 1 << i
-        mask_w[mask] = mask_w.get(mask, 0) + w
-        mask_samples.setdefault(mask, []).append((cards_fs, w))
-        total_B += w
-    for m in range(1 << n):
-        mask_w.setdefault(m, 0)
-        mask_samples.setdefault(m, [])
-    return mask_w, total_B, mask_samples
-
-
-def compute_atomic_table(mask_w, total_B, else_rate, n_groups):
-    atoms = []
-    for mask in range(1 << n_groups):
-        w = mask_w.get(mask, 0)
-        prob = w / total_B if total_B > 0 else 0.0
-        hit = [i for i in range(n_groups) if (mask >> i) & 1]
-        hc = len(hit)
-        if hc == 0:
-            rate, rule = else_rate, "else"
-        elif hc == 1:
-            rate, rule = 100.0, f"自动=G{hit[0]+1}(默认100)"
-        else:
-            rate, rule = None, "手动★"
-        atoms.append({'mask': mask, 'hit': hit, 'prob': prob, 'rate': rate, 'rule': rule, 'weight': w})
-    return atoms
-
-
-class LogicExprParser:
-    """Parse boolean expression like 1||2, 1&!2, 1|(2&^3), variables are 1-indexed group numbers.
-    Returns an AST that can be evaluated against a mask."""
-
-    def __init__(self, text, n_vars):
-        self.text = text
-        self.n_vars = n_vars
-        self.pos = 0
-
-    def parse(self):
-        self.pos = 0
-        result = self._parse_or()
-        self._skip_ws()
-        if self.pos < len(self.text):
-            raise ValueError(f"意外字符 at {self.pos}: '{self.text[self.pos:]}'")
-        return result
-
-    def _skip_ws(self):
-        while self.pos < len(self.text) and self.text[self.pos].isspace():
-            self.pos += 1
-
-    def _peek(self):
-        self._skip_ws()
-        if self.pos >= len(self.text):
-            return ''
-        return self.text[self.pos]
-
-    def _consume(self, s):
-        self._skip_ws()
-        if not self.text.startswith(s, self.pos):
-            raise ValueError(f"期望 '{s}' at {self.pos}")
-        self.pos += len(s)
-
-    def _parse_or(self):
-        left = self._parse_xor()
-        while self._peek() == '|':
-            self._consume('|')
-            if self._peek() == '|':
-                self._consume('|')
-            right = self._parse_xor()
-            left = ('or', left, right)
-        return left
-
-    def _parse_xor(self):
-        left = self._parse_and()
-        while self._peek() == '^':
-            self._consume('^')
-            right = self._parse_and()
-            left = ('xor', left, right)
-        return left
-
-    def _parse_and(self):
-        left = self._parse_not()
-        while self._peek() == '&':
-            self._consume('&')
-            right = self._parse_not()
-            left = ('and', left, right)
-        return left
-
-    def _parse_not(self):
-        if self._peek() == '!':
-            self._consume('!')
-            operand = self._parse_not()
-            return ('not', operand)
-        if self._peek() == '^':
-            self._consume('^')
-            operand = self._parse_not()
-            return ('not', operand)
-        return self._parse_primary()
-
-    def _parse_primary(self):
-        c = self._peek()
-        if c == '(':
-            self._consume('(')
-            result = self._parse_or()
-            self._consume(')')
-            return result
-        is_g = False
-        if c.upper() == 'G':
-            self._consume('G')
-            is_g = True
-        if self._peek().isdigit():
-            start = self.pos
-            while self.pos < len(self.text) and self.text[self.pos].isdigit():
-                self.pos += 1
-            n = int(self.text[start:self.pos])
-            if not is_g and n == 0:
-                return ('const', False)
-            if not is_g and n == 1:
-                return ('const', True)
-            if n < 1 or n > self.n_vars:
-                raise ValueError(f"组号 {n} 超出范围 1..{self.n_vars}")
-            return ('var', n - 1)
-        raise ValueError(f"无法解析 at {self.pos}: '{self.text[self.pos:]}'")
-
-
-def _eval_ast(ast, mask):
-    op = ast[0]
-    if op == 'const':
-        return ast[1]
-    if op == 'var':
-        idx = ast[1]
-        return bool((mask >> idx) & 1)
-    if op == 'not':
-        return not _eval_ast(ast[1], mask)
-    if op == 'and':
-        return _eval_ast(ast[1], mask) and _eval_ast(ast[2], mask)
-    if op == 'or':
-        return _eval_ast(ast[1], mask) or _eval_ast(ast[2], mask)
-    if op == 'xor':
-        return _eval_ast(ast[1], mask) ^ _eval_ast(ast[2], mask)
-    raise ValueError(f"未知 AST 节点: {op}")
-
-
-def _adjust_ast_for_delete(ast, deleted_idx, new_n):
-    op = ast[0]
-    if op == 'var':
-        idx = ast[1]
-        if idx == deleted_idx:
-            return ('const', False)
-        if idx > deleted_idx:
-            return ('var', idx - 1)
-        return ast
-    if op == 'not':
-        inner = _adjust_ast_for_delete(ast[1], deleted_idx, new_n)
-        if inner[0] == 'const':
-            return ('const', not inner[1])
-        return ('not', inner)
-    if op in ('and', 'or', 'xor'):
-        l = _adjust_ast_for_delete(ast[1], deleted_idx, new_n)
-        r = _adjust_ast_for_delete(ast[2], deleted_idx, new_n)
-        if l[0] == 'const' and r[0] == 'const':
-            if op == 'and':
-                return ('const', l[1] and r[1])
-            if op == 'or':
-                return ('const', l[1] or r[1])
-            if op == 'xor':
-                return ('const', l[1] ^ r[1])
-        if l[0] == 'const':
-            if op == 'and':
-                return r if l[1] else ('const', False)
-            if op == 'or':
-                return ('const', True) if l[1] else r
-            if op == 'xor':
-                return ('not', r) if l[1] else r
-        if r[0] == 'const':
-            if op == 'and':
-                return l if r[1] else ('const', False)
-            if op == 'or':
-                return ('const', True) if r[1] else l
-            if op == 'xor':
-                return ('not', l) if r[1] else l
-        return (op, l, r)
-    raise ValueError(f"未知 AST 节点: {op}")
-
-
-def _ast_to_expr(ast, parent_prec=0):
-    PREC = {'or': 1, 'xor': 2, 'and': 3, 'not': 4}
-    op = ast[0]
-    if op == 'var':
-        return f"G{ast[1] + 1}"
-    if op == 'const':
-        return '1' if ast[1] else '0'
-    if op == 'not':
-        inner = _ast_to_expr(ast[1], PREC['not'])
-        return f"!{inner}"
-    if op in ('and', 'or', 'xor'):
-        sym = {'and': '&', 'or': '||', 'xor': '^'}[op]
-        cur_prec = PREC[op]
-        left = _ast_to_expr(ast[1], cur_prec)
-        right = _ast_to_expr(ast[2], cur_prec)
-        if cur_prec < parent_prec:
-            return f"({left}{sym}{right})"
-        return f"{left}{sym}{right}"
-    raise ValueError(f"未知 AST 节点: {op}")
-
-
-def _parse_expr_to_ast(text, n_vars):
-    if not text or not text.strip():
-        raise ValueError("表达式为空")
-    return LogicExprParser(text, n_vars).parse()
-
-
-def eval_logic_expr(text, n_vars):
-    """Return a bitmask where bit m is 1 iff mask=m satisfies the expression."""
-    ast = _parse_expr_to_ast(text, n_vars)
-    result = 0
-    total = 1 << n_vars
-    for m in range(total):
-        if _eval_ast(ast, m):
-            result |= 1 << m
-    return result
-
-
-def _count_bits(x):
-    return bin(x).count('1')
-
-
-def _merge_legal(a, b, n_vars, minterms_set):
-    merged_mask = a['mask'] & b['mask']
-    changed_bit = a['mask'] ^ b['mask']
-    merged_dc = a['dc'] | b['dc'] | changed_bit
-    term = {'mask': merged_mask, 'dc': merged_dc, 'covered': False}
-    for combo in product([0, 1], repeat=_count_bits(merged_dc)):
-        actual_mask = merged_mask
-        dc_bits = [bi for bi in range(n_vars) if merged_dc & (1 << bi)]
-        for idx, bit_val in enumerate(combo):
-            if bit_val:
-                actual_mask |= 1 << dc_bits[idx]
-        if actual_mask not in minterms_set:
-            return None
-    return term
-
-
-def _can_merge(a, b, n_vars):
-    diff = a['mask'] ^ b['mask']
-    diff &= ~(a['dc'] | b['dc'])
-    if _count_bits(diff) != 1:
-        return False
-    return True
-
-
-def _term_covers_mask(term, mask, n_vars):
-    for b in range(n_vars):
-        if term['dc'] & (1 << b):
-            continue
-        if (term['mask'] >> b) & 1 != (mask >> b) & 1:
-            return False
-    return True
-
-
-def _prime_implicants(minterms, n_vars):
-    minterms_set = set(minterms)
-    groups = {}
-    for m in minterms:
-        bc = _count_bits(m)
-        groups.setdefault(bc, []).append({'mask': m, 'dc': 0, 'covered': False})
-
-    all_primes = []
-    while groups:
-        group_keys = sorted(groups.keys())
-        new_groups = {}
-        merged_set = set()
-        for ki in group_keys:
-            for kj in group_keys:
-                if kj <= ki:
-                    continue
-                if kj - ki != 1:
-                    continue
-                for pi in groups[ki]:
-                    for pj in groups[kj]:
-                        if _can_merge(pi, pj, n_vars):
-                            pi['covered'] = True
-                            pj['covered'] = True
-                            mt = _merge_legal(pi, pj, n_vars, minterms_set)
-                            if mt is None:
-                                continue
-                            key = (mt['mask'], mt['dc'])
-                            if key not in merged_set:
-                                merged_set.add(key)
-                                new_bc = _count_bits(mt['mask'] & ~mt['dc'])
-                                new_groups.setdefault(new_bc, []).append(mt)
-        for k in group_keys:
-            for p in groups[k]:
-                if not p['covered']:
-                    all_primes.append(p)
-        groups = new_groups
-    return all_primes
-
-
-def _essence_and_selection(primes, minterms, n_vars):
-    cover_count = {}
-    minterm_covers = {}
-    for pi, term in enumerate(primes):
-        covers = set()
-        for m in minterms:
-            if _term_covers_mask(term, m, n_vars):
-                covers.add(m)
-        for m in covers:
-            minterm_covers.setdefault(m, set()).add(pi)
-        cover_count[pi] = covers
-
-    selected = set()
-    uncovered = set(minterms)
-    while uncovered:
-        essential = None
-        for m in list(uncovered):
-            candidates = minterm_covers.get(m, set())
-            if len(candidates) == 1:
-                essential = candidates.pop()
-                break
-        if essential is None:
-            break
-        selected.add(essential)
-        for m in cover_count[essential]:
-            uncovered.discard(m)
-
-    while uncovered:
-        best_pi = None
-        best_cover = -1
-        for pi in range(len(primes)):
-            if pi in selected:
-                continue
-            cov = len(cover_count[pi] & uncovered)
-            if cov > best_cover:
-                best_cover = cov
-                best_pi = pi
-        if best_pi is None or best_cover == 0:
-            break
-        selected.add(best_pi)
-        for m in cover_count[best_pi]:
-            uncovered.discard(m)
-
-    return selected
-
-
-def simplify_masks_to_expr(mask_set, n_vars):
-    """Minimal sum-of-products expression for given mask_set over n_vars variables (G1..Gn)."""
-    if not mask_set:
-        return "0"
-    if mask_set == set(range(1 << n_vars)):
-        return "1"
-
-    primes = _prime_implicants(list(mask_set), n_vars)
-    selected_indices = _essence_and_selection(primes, list(mask_set), n_vars)
-    if not selected_indices:
-        return "0"
-
-    def format_term(term):
-        parts = []
-        for b in range(n_vars):
-            if term['dc'] & (1 << b):
-                continue
-            name = f"G{b+1}"
-            if term['mask'] & (1 << b):
-                parts.append(name)
-            else:
-                parts.append(f"!{name}")
-        return "&".join(parts) if parts else "1"
-
-    prime_exprs = []
-    for pi in sorted(selected_indices):
-        prime_exprs.append(format_term(primes[pi]))
-
-    if len(prime_exprs) == 1:
-        return prime_exprs[0]
-    return "||".join(prime_exprs)
 
 
 class BridgeApp:
@@ -1175,7 +675,8 @@ class BridgeApp:
         results = enumerate_all(self.excluded, shape, hcp, ace_min, ace_max)
         return results
 
-    def _render_samples(self, title, matched, total_w, total_B, hit_union, extra_text=""):
+    def _render_samples(self, title, matched, total_w, total_B, hit_union, extra_text="",
+                        mask_for_step4=None, n_vars=None):
         if not matched:
             messagebox.showinfo("样例", "没有满足条件的大牌组合")
             return
@@ -1192,11 +693,13 @@ class BridgeApp:
 
         topN = sorted(merged.items(), key=lambda x: -x[1])[:self.sample_count]
         my_shape = [int(e.get()) for e in self.shape_entries]
+        is_step4 = mask_for_step4 is not None
 
         win = tk.Toplevel(self.root)
         win.title(title)
         win.geometry("")
-        win.minsize(700, 400)
+        extra_cols = 4 if is_step4 else 0
+        win.minsize(800 + 100 * extra_cols, 400)
 
         row_f = ttk.Frame(win)
         row_f.pack(fill='both', expand=True, padx=20, pady=20)
@@ -1207,13 +710,19 @@ class BridgeApp:
         if extra_text:
             header += "   " + extra_text
         ttk.Label(row_f, text=header, font=("", 16, "bold"), foreground='#064').grid(
-            row=0, column=0, columnspan=8, sticky='w', pady=(0, 12))
+            row=0, column=0, columnspan=5 + extra_cols, sticky='w', pady=(0, 12))
 
         ttk.Label(row_f, text="牌型:", font=("", 14, "bold")).grid(row=1, column=0, padx=8, sticky='w')
         for s in range(4):
             tk.Label(row_f, text=f"{SUITS[s]}{my_shape[s]}", fg=SUIT_COLORS[s],
                      font=("", 18, "bold")).grid(row=1, column=s + 1, padx=8, sticky='')
+        if is_step4:
+            ttk.Label(row_f, text="权重", font=("", 12, "bold")).grid(row=1, column=5, padx=8, sticky='')
+            ttk.Label(row_f, text="成功率 %", font=("", 12, "bold")).grid(row=1, column=6, padx=8, sticky='')
+            ttk.Label(row_f, text="", width=2).grid(row=1, column=7)
+            ttk.Label(row_f, text="占比", font=("", 12, "bold")).grid(row=1, column=8, padx=8, sticky='')
 
+        rate_vars = []
         for idx, (cards_fs, w_sum) in enumerate(topN):
             sample_row = 2 + idx
             ttk.Label(row_f, text=str(idx + 1), width=3, font=("", 14)).grid(row=sample_row, column=0, padx=4, sticky='w')
@@ -1221,6 +730,107 @@ class BridgeApp:
                 text = format_suit_display(cards_fs, s, my_shape[s], hit_union)
                 tk.Label(row_f, text=text, fg=SUIT_COLORS[s], font=("Consolas", 26, "bold")).grid(
                     row=sample_row, column=s + 1, padx=8, pady=6, sticky='')
+            if is_step4:
+                ttk.Label(row_f, text=f"{w_sum:,}", font=("", 12)).grid(row=sample_row, column=5, padx=8, sticky='')
+                rv = tk.StringVar(value='100')
+                rate_vars.append(rv)
+                e = ttk.Entry(row_f, textvariable=rv, width=8)
+                e.grid(row=sample_row, column=6, padx=8, sticky='')
+                row_pct = w_sum / total_w * 100 if total_w else 0
+                own_suits = _suit_counts(cards_fs)
+
+                def _open_calc(_rv=rv, _w=w_sum, _tw=total_w, _tb=total_B, _pct=row_pct, _suits=own_suits):
+                    calc_win = tk.Toplevel(win)
+                    calc_win.title("公式计算器")
+                    calc_win.transient(win)
+                    calc_win.grab_set()
+                    calc_win.geometry("640x260")
+                    vars_hint = (
+                        f"通用变量:  w={_w}  tw={_tw}  tb={_tb}  pct(%)={_pct:.4f}\n"
+                        f"我方花色:  s_spades={_suits[0]}  s_hearts={_suits[1]}  "
+                        f"s_diamonds={_suits[2]}  s_clubs={_suits[3]}\n"
+                        f"对手在外:  so_spades={13-_suits[0]}  so_hearts={13-_suits[1]}  "
+                        f"so_diamonds={13-_suits[2]}  so_clubs={13-_suits[3]}\n"
+                        f"分布函数(双边合并):  exact_dist(s_out, a)  not_worse(s_out, a)\n"
+                        f"  例: exact_dist(6,3)≈35.53% (3-3), exact_dist(6,2)≈48.45% (2-4/4-2)\n"
+                        f"      not_worse(6,2)=64.37% (cum 0-6+1-5+2-4)\n"
+                        f"常用函数: sqrt, log, comb, fact, abs, min, max, sum, pi, e\n"
+                        f"结果应为 [0,1]，自动 ×100 填入成功率"
+                    )
+                    ttk.Label(calc_win, text=vars_hint, justify='left',
+                              foreground='#555').pack(fill='x', padx=14, pady=(12, 6))
+                    ttk.Label(calc_win, text="公式:", font=("", 11, "bold")).pack(anchor='w', padx=14)
+                    try:
+                        _init_f01 = f"{float(_rv.get()) / 100:.6g}"
+                    except ValueError:
+                        _init_f01 = "1.0"
+                    expr_var = tk.StringVar(value=_init_f01)
+                    entry = ttk.Entry(calc_win, textvariable=expr_var, font=("Consolas", 13))
+                    entry.pack(fill='x', padx=14, pady=(0, 4))
+                    entry.focus_set()
+                    status_lbl = ttk.Label(calc_win, text="", foreground='#c00', font=("", 11))
+                    status_lbl.pack(fill='x', padx=14, pady=(0, 4))
+
+                    def _build_vmap():
+                        return {
+                            'w': _w, 'weight': _w,
+                            'tw': _tw, 'total_weight': _tw,
+                            'tb': _tb, 'total_samples': _tb,
+                            'pct': _pct,
+                            'W': _tw, 'B': _tb,
+                            's_spades': _suits[0], 's_hearts': _suits[1],
+                            's_diamonds': _suits[2], 's_clubs': _suits[3],
+                            'so_spades': 13 - _suits[0], 'so_hearts': 13 - _suits[1],
+                            'so_diamonds': 13 - _suits[2], 'so_clubs': 13 - _suits[3],
+                            'exact_dist': _bridge_exact_dist, 'not_worse': _bridge_not_worse,
+                        }
+
+                    def _do_eval(show_close=False):
+                        try:
+                            raw = _safe_eval_expr(expr_var.get(), _build_vmap())
+                        except Exception as ex:
+                            status_lbl.config(text=f"❌ 计算失败: {ex}", foreground='#c00')
+                            return
+                        f01 = float(raw)
+                        if f01 < 0:
+                            f01 = 0.0
+                        elif f01 > 1:
+                            f01 = 1.0
+                        pct_val = f01 * 100
+                        _rv.set(f"{pct_val:.4f}")
+                        status_lbl.config(
+                            text=f"✓ [0,1] = {f01:.6f}   → 百分比 = {pct_val:.4f}%",
+                            foreground='#064')
+                        if show_close:
+                            calc_win.after(400, calc_win.destroy)
+
+                    def do_calc(_rv2=_rv):
+                        _do_eval(show_close=False)
+
+                    def do_calc_close(_rv2=_rv):
+                        try:
+                            raw = _safe_eval_expr(expr_var.get(), _build_vmap())
+                        except Exception as ex:
+                            status_lbl.config(text=f"❌ 计算失败: {ex}", foreground='#c00')
+                            return
+                        f01 = float(raw)
+                        if f01 < 0:
+                            f01 = 0.0
+                        elif f01 > 1:
+                            f01 = 1.0
+                        _rv.set(f"{f01 * 100:.4f}")
+                        calc_win.destroy()
+
+                    btn_bar = ttk.Frame(calc_win)
+                    btn_bar.pack(fill='x', padx=14, pady=(6, 14))
+                    ttk.Button(btn_bar, text="计算并填入", command=do_calc_close).pack(side='right')
+                    ttk.Button(btn_bar, text="预览", command=do_calc).pack(side='right', padx=6)
+                    entry.bind('<Return>', lambda _e: do_calc_close())
+
+                ttk.Button(row_f, text="🧮", width=3, command=_open_calc).grid(
+                    row=sample_row, column=7, padx=2, sticky='')
+                ttk.Label(row_f, text=f"{row_pct:.2f}%", font=("", 12), foreground='#555').grid(
+                    row=sample_row, column=8, padx=8, sticky='')
 
         bottom_row = 2 + len(topN)
         excluded_by_suit = []
@@ -1230,7 +840,7 @@ class BridgeApp:
 
         sep_row = bottom_row
         ttk.Separator(row_f, orient='horizontal').grid(
-            row=sep_row, column=0, columnspan=5, sticky='ew', pady=(12, 8))
+            row=sep_row, column=0, columnspan=5 + extra_cols, sticky='ew', pady=(12, 8))
 
         my_row = sep_row + 1
         ttk.Label(row_f, text="我方:", font=("", 14, "bold")).grid(
@@ -1240,7 +850,39 @@ class BridgeApp:
             tk.Label(row_f, text=text, fg=SUIT_COLORS[s], font=("Consolas", 20, "bold")).grid(
                 row=my_row, column=s + 1, padx=8, sticky='')
 
-        ttk.Button(win, text="关闭", command=win.destroy).pack(pady=8)
+        btns_row = my_row + 1
+        if is_step4:
+            result_lbl = ttk.Label(row_f, text="", font=("", 13, "bold"), foreground='#064')
+            result_lbl.grid(row=btns_row, column=0, columnspan=6, sticky='w', padx=8, pady=(12, 0))
+
+            def calc_and_write():
+                nonlocal total_w
+                twr = 0.0
+                for i, ((_fs, w_sum), rv) in enumerate(zip(topN, rate_vars)):
+                    try:
+                        r = float(rv.get())
+                    except ValueError:
+                        messagebox.showerror("错误", f"第 {i + 1} 行成功率不是有效数字")
+                        return
+                    twr += w_sum * r
+                if total_w <= 0:
+                    messagebox.showwarning("提示", "权重和为 0")
+                    return
+                avg = twr / total_w
+                target_rate_str = f"{avg:.4f}"
+                ok = self._write_mask_rate_into_rule(mask_for_step4, target_rate_str, n_vars)
+                if ok:
+                    result_lbl.config(text=f"✓ 加权平均 = {avg:.4f}%  已写入右侧规则")
+                    self._step4_refresh()
+                    self._mark_dirty()
+                else:
+                    result_lbl.config(text=f"⚠ 加权平均 = {avg:.4f}%  （未覆盖任何规则，未写入）",
+                                      foreground='#b45309')
+
+            ttk.Button(row_f, text="✓ 计算加权平均并写入右侧",
+                       command=calc_and_write).grid(row=btns_row, column=6, columnspan=2, sticky='e', padx=8, pady=(12, 0))
+
+        ttk.Button(row_f, text="关闭", command=win.destroy).grid(row=btns_row + (1 if is_step4 else 0), column=0, columnspan=5 + extra_cols, pady=8)
 
     def _show_group_samples(self, idx):
         results = self._validate_and_enumerate()
@@ -2107,6 +1749,7 @@ class BridgeApp:
                 foreground='#b45309')
 
         total = 0.0
+        covered_prob_sum = 0.0
         for a in self.atoms:
             if a['weight'] == 0:
                 continue
@@ -2114,15 +1757,20 @@ class BridgeApp:
             if rate is None:
                 continue
             total += a['prob'] * rate
+            covered_prob_sum += a['prob']
 
         all_cov = not uncovered
         if all_cov:
             self.step4_total_lbl.config(
                 text=f"★ 加权总成功率 = {total:.4f}%", foreground='#006')
+        elif covered_prob_sum > 0:
+            avg_rate = total / covered_prob_sum
+            self.step4_total_lbl.config(
+                text=f"★ 已覆盖加权平均 = {avg_rate:.4f}%   ⚠ 仍有未覆盖mask",
+                foreground='#b45309')
         else:
             self.step4_total_lbl.config(
-                text=f"★ 加权总成功率 (已覆盖部分) = {total:.4f}%   ⚠ 仍有未覆盖mask",
-                foreground='#b45309')
+                text=f"⚠ 未覆盖任何mask", foreground='#b45309')
 
     # ── 渲染结果 ──
     def _delete_merge_rule(self, idx):
@@ -2242,17 +1890,6 @@ class BridgeApp:
         tree.configure(yscrollcommand=scroll.set)
         scroll.place(relx=1.0, y=0, rely=1, anchor='ne', height=430)
 
-        import math as _math
-        C26_13 = _math.comb(26, 13)
-
-        def split_prob(missing, a):
-            b = missing - a
-            if a < 0 or b < 0:
-                return 0.0
-            if a == b:
-                return _math.comb(missing, a) * _math.comb(26 - missing, 13 - a) / C26_13
-            return 2 * _math.comb(missing, a) * _math.comb(26 - missing, 13 - a) / C26_13
-
         for item in tree.get_children():
             tree.delete(item)
 
@@ -2261,7 +1898,7 @@ class BridgeApp:
             rows = []
             for a in range(missing // 2 + 1):
                 b = missing - a
-                rows.append((a, b, split_prob(missing, a)))
+                rows.append((a, b, _OPP_SPLIT_TABLE[missing][a]))
             rows.sort(key=lambda x: abs(x[0] - x[1]))
             cum = 0.0
             for i, (a, b, p) in enumerate(rows):
@@ -2295,7 +1932,6 @@ class BridgeApp:
         note.pack(padx=10, pady=(0, 6), anchor='w')
 
         self._split_tree = tree
-        self._split_c26_13 = C26_13
         self._split_refresh()
 
     def _split_refresh(self):
@@ -2410,6 +2046,20 @@ class BridgeApp:
             return
         self._show_samples_from_masks(actual_hit, title_suffix=f"规则{rule_idx+1}: {expr}")
 
+    def _write_mask_rate_into_rule(self, mask, rate_str, n_vars):
+        for rule in self.merge_rules:
+            expr = rule['expr_var'].get().strip()
+            if not expr:
+                continue
+            try:
+                ms = self._get_merge_mask_set(expr, n_vars)
+            except ValueError:
+                continue
+            if mask in ms:
+                rule['rate_var'].set(rate_str)
+                return True
+        return False
+
     def _show_samples(self, mask):
         self._show_samples_from_masks({mask}, title_suffix=f"mask={mask:0{len(self.groups or [])}b}")
 
@@ -2433,7 +2083,11 @@ class BridgeApp:
         total_B = sum(ww for ml in self.mask_samples.values() for _, ww in ml)
         title = f"大牌示例 — {title_suffix}" if title_suffix else "大牌示例"
         extra = f"覆盖 {len(masks)} 个mask"
-        self._render_samples(title, matched, total_w, total_B, hit_union, extra_text=extra)
+        mask_for_step4 = masks.copy() if len(masks) == 1 else None
+        n_vars = len(self.groups) if self.groups else None
+        self._render_samples(title, matched, total_w, total_B, hit_union, extra_text=extra,
+                             mask_for_step4=next(iter(mask_for_step4)) if mask_for_step4 is not None else None,
+                             n_vars=n_vars)
 
 
 if __name__ == "__main__":
