@@ -8,9 +8,10 @@ from tkinter import ttk, messagebox, filedialog
 
 if getattr(sys, 'frozen', False):
     _APP_DIR = Path(sys.executable).parent
+    HANDS_DIR = _APP_DIR / "hands"
 else:
     _APP_DIR = Path(__file__).parent
-HANDS_DIR = _APP_DIR / "hands"
+    HANDS_DIR = _APP_DIR / "dist" / "hands"
 DEFAULT_SAVE = HANDS_DIR / "default.json"
 
 SUITS = ['♠', '♥', '♦', '♣']
@@ -21,7 +22,7 @@ HONOR_RANKS = [0, 1, 2, 3, 4]
 NON_HONOR_RANKS = list(range(5, 13))
 ACE_RANK = 0
 TEN_RANK = 4
-MAX_GROUPS = 6
+MAX_GROUPS = 8
 
 
 def card_id(suit, rank):
@@ -48,6 +49,19 @@ _SUIT_CHAR_TO_IDX = {c: i for i, c in enumerate(SUIT_CHARS)}
 
 def card_text(cid):
     return SUIT_CHARS[suit_of(cid)] + RANK_CHARS[rank_of(cid)]
+
+
+def format_suit_display(cards_fs, suit, total_in_suit, hit_union=frozenset()):
+    honor_chars = []
+    for r in HONOR_RANKS:
+        cid = suit * 13 + r
+        if cid in cards_fs:
+            if r == TEN_RANK and cid not in hit_union:
+                continue
+            honor_chars.append(RANK_LABELS[r])
+    small_n = max(0, total_in_suit - len(honor_chars))
+    parts = honor_chars + ['x'] * small_n
+    return ' '.join(parts) if parts else '—'
 
 
 def card_from_text(txt):
@@ -527,6 +541,33 @@ class BridgeApp:
         root.title("桥牌大牌分布概率计算器")
         root.geometry("1100x960")
 
+        outer = ttk.Frame(root)
+        outer.pack(fill='both', expand=True)
+        self.main_canvas = tk.Canvas(outer, highlightthickness=0, borderwidth=0)
+        main_vsb = ttk.Scrollbar(outer, orient='vertical', command=self.main_canvas.yview)
+        self.main_canvas.configure(yscrollcommand=main_vsb.set)
+        self.main_canvas.pack(side='left', fill='both', expand=True)
+        main_vsb.pack(side='right', fill='y')
+        self.main_inner = ttk.Frame(self.main_canvas)
+        self.main_canvas.create_window((0, 0), window=self.main_inner, anchor='nw')
+
+        self.main_inner.bind('<Configure>',
+                             lambda _e: self.main_canvas.configure(
+                                 scrollregion=self.main_canvas.bbox('all')))
+
+        def _on_main_canvas_configure(ev):
+            self.main_canvas.create_window((0, 0), window=self.main_inner,
+                                          anchor='nw', width=ev.width)
+            self.main_canvas.configure(scrollregion=self.main_canvas.bbox('all'))
+
+        self.main_canvas.bind('<Configure>', _on_main_canvas_configure)
+
+        def _on_main_wheel(ev):
+            self.main_canvas.yview_scroll(int(-ev.delta / 120), 'units')
+
+        self.main_canvas.bind('<Enter>', lambda e: self.main_canvas.bind_all('<MouseWheel>', _on_main_wheel))
+        self.main_canvas.bind('<Leave>', lambda e: self.main_canvas.unbind_all('<MouseWheel>'))
+
         self.excluded = set()
         self.excl_buttons = {}
         self.shape_entries = []
@@ -600,7 +641,7 @@ class BridgeApp:
 
     # ── Step 1: 排除牌 ──
     def _build_excluded(self):
-        f = self._make_collapsible(self.root, " Step 1: 排除 13 张牌 ", row=0)
+        f = self._make_collapsible(self.main_inner, " Step 1: 排除 13 张牌 ", row=0)
 
         self.excl_count_lbl = ttk.Label(f, text="已选: 0 / 13")
         self.excl_count_lbl.grid(row=0, column=0, columnspan=14, sticky='e')
@@ -638,7 +679,7 @@ class BridgeApp:
 
     # ── Step 2: 基本约束 ──
     def _build_constraints(self):
-        f = self._make_collapsible(self.root, " Step 2: 基本约束 ", row=1)
+        f = self._make_collapsible(self.main_inner, " Step 2: 基本约束 ", row=1)
 
         ttk.Label(f, text="牌型:").grid(row=0, column=0, sticky='w', padx=2)
         self.shape_entries = []
@@ -723,14 +764,14 @@ class BridgeApp:
     HONOR_RANKS_UI = [0, 1, 2, 3, 4]
 
     def _build_groups(self):
-        self.groups_frame = self._make_collapsible(self.root, " Step 3: 关心大牌组 (每组: 必须包含的大牌 + 不能同时有的大牌) ", row=2)
+        self.groups_frame = self._make_collapsible(self.main_inner, " Step 3: 关心大牌组 (每组: 必须包含的大牌 + 不能同时有的大牌) ", row=2)
 
         for _ in range(1):
             self._add_group()
 
         bottom_frame = ttk.Frame(self.groups_frame)
         bottom_frame.grid(row=100, column=0, sticky='we', pady=3)
-        self.add_group_btn = ttk.Button(bottom_frame, text="+ 添加一组 (最多6)", command=self._add_group)
+        self.add_group_btn = ttk.Button(bottom_frame, text=f"+ 添加一组 (最多{MAX_GROUPS})", command=self._add_group)
         self.add_group_btn.pack(side='left', padx=4)
 
         ttk.Label(bottom_frame, text="样例条数:").pack(side='left', padx=(12, 2))
@@ -748,7 +789,7 @@ class BridgeApp:
         ttk.Button(bottom_frame, text="👁 样例", width=6,
                    command=self._show_else_samples).pack(side='left', padx=(8, 0))
 
-    def _add_group(self):
+    def _add_group(self, expand_avoid=False):
         if self.n_groups_ui >= MAX_GROUPS:
             messagebox.showinfo("提示", f"最多 {MAX_GROUPS} 组")
             return
@@ -776,17 +817,75 @@ class BridgeApp:
                             command=lambda idx=self.n_groups_ui - 1: self._remove_group(idx))
         del_btn.grid(row=0, column=5, sticky='w', padx=(8, 0))
 
-        ttk.Label(group_frame, text="", width=3).grid(row=1, column=0, sticky='w')
-        ttk.Label(group_frame, text="且不能同时有:", foreground='#b91c1c', font=("", 9, "bold")).grid(row=1, column=1, sticky='w', padx=(0, 2), pady=(1, 0))
+        avoid_toggle = ttk.Button(group_frame, text="⛔ 不能同时有", width=12,
+                                  command=lambda idx=self.n_groups_ui - 1: self._toggle_avoid_row(idx))
+        avoid_toggle.grid(row=0, column=6, sticky='w', padx=(6, 0))
 
-        avoid_suit_frame = ttk.Frame(group_frame)
-        avoid_suit_frame.grid(row=1, column=2, sticky='w', pady=(1, 0))
+        avoid_wrap = ttk.Frame(group_frame)
+        avoid_row_lbl = ttk.Label(avoid_wrap, text="", width=3)
+        avoid_row_lbl.grid(row=0, column=0, sticky='w')
+        ttk.Label(avoid_wrap, text="且不能同时有:", foreground='#b91c1c', font=("", 9, "bold")).grid(row=0, column=1, sticky='w', padx=(0, 2))
+        avoid_suit_frame = ttk.Frame(avoid_wrap)
+        avoid_suit_frame.grid(row=0, column=2, sticky='w')
         avoid_vars = self._build_honor_row(avoid_suit_frame, self._toggle_avoid_btn, '#ef4444', self.n_groups_ui - 1, show_suit_label=False)
 
-        self.group_widgets.append({'frame': group_frame, 'suit_vars': suit_vars, 'avoid_vars': avoid_vars})
+        avoid_open = {'val': expand_avoid}
+        if expand_avoid:
+            avoid_wrap.grid(row=1, column=0, columnspan=7, sticky='w', pady=(1, 0))
+
+        gw = {
+            'frame': group_frame,
+            'suit_vars': suit_vars,
+            'avoid_vars': avoid_vars,
+            'avoid_wrap': avoid_wrap,
+            'avoid_toggle': avoid_toggle,
+            'avoid_open': avoid_open,
+        }
+        self.group_widgets.append(gw)
         self._refresh_group_buttons()
         self._update_group_hcp_labels()
+        self._update_avoid_toggle_state(self.n_groups_ui - 1)
         self._mark_dirty()
+
+    def _count_avoid(self, idx):
+        gw = self.group_widgets[idx]
+        n = 0
+        for si in range(4):
+            for ri in range(len(gw['avoid_vars'][si])):
+                if gw['avoid_vars'][si][ri]['var'].get():
+                    n += 1
+        return n
+
+    def _toggle_avoid_row(self, idx):
+        gw = self.group_widgets[idx]
+        if gw['avoid_open']['val']:
+            if self._count_avoid(idx) > 0:
+                return
+            gw['avoid_wrap'].grid_remove()
+            gw['avoid_open']['val'] = False
+        else:
+            gw['avoid_wrap'].grid(row=1, column=0, columnspan=7, sticky='w', pady=(1, 0))
+            gw['avoid_open']['val'] = True
+        self._update_avoid_toggle_state(idx)
+
+    def _update_avoid_toggle_state(self, idx):
+        gw = self.group_widgets[idx]
+        n = self._count_avoid(idx)
+        open_ = gw['avoid_open']['val']
+        if open_:
+            gw['avoid_toggle'].config(text="⛔ 不能同时有 ▾")
+        else:
+            if n > 0:
+                gw['avoid_toggle'].config(text=f"⛔ 不能同时有 ({n}) 🔒")
+            else:
+                gw['avoid_toggle'].config(text="⛔ 不能同时有 ▸")
+
+    def _maybe_lock_avoid_row(self, idx):
+        gw = self.group_widgets[idx]
+        if self._count_avoid(idx) > 0 and not gw['avoid_open']['val']:
+            gw['avoid_wrap'].grid(row=1, column=0, columnspan=7, sticky='w', pady=(1, 0))
+            gw['avoid_open']['val'] = True
+        self._update_avoid_toggle_state(idx)
 
     def _remove_group(self, idx):
         if self.n_groups_ui <= 1:
@@ -936,6 +1035,8 @@ class BridgeApp:
             btn.config(relief='raised', bd=2, bg='SystemButtonFace',
                        fg=SUIT_COLORS[si], activebackground='#e0e0e0')
         self._update_group_hcp_labels()
+        if group_idx >= 0:
+            self._maybe_lock_avoid_row(group_idx)
         self._mark_dirty()
 
     def _refresh_group_buttons(self):
@@ -1092,6 +1193,7 @@ class BridgeApp:
 
         top5 = sorted(merged.items(), key=lambda x: -x[1])[:self.sample_count]
         pr = (total_w / total_B * 100) if total_B else 0
+        my_shape = [int(e.get()) for e in self.shape_entries]
 
         win = tk.Toplevel(self.root)
         win.title(title)
@@ -1116,8 +1218,7 @@ class BridgeApp:
             sample_row = 2 + idx
             ttk.Label(row_f, text=str(idx + 1), width=3).grid(row=sample_row, column=0, padx=4, sticky='w')
             for s in range(4):
-                suit_cards = sorted([cid for cid in key_cards if suit_of(cid) == s], key=lambda c: rank_of(c))
-                text = ' '.join(RANK_LABELS[rank_of(cid)] for cid in suit_cards) if suit_cards else '—'
+                text = format_suit_display(key_cards, s, my_shape[s], hit_union)
                 lbl = tk.Label(row_f, text=text, fg=SUIT_COLORS[s], font=("Consolas", 10, "bold"))
                 lbl.grid(row=sample_row, column=s + 1, padx=8, sticky='w')
 
@@ -1197,41 +1298,128 @@ class BridgeApp:
 
     # ── 动作 & 结果 ──
     def _build_actions(self):
-        f = ttk.Frame(self.root)
+        f = ttk.Frame(self.main_inner)
         f.grid(row=3, column=0, columnspan=6, pady=6)
         ttk.Button(f, text="💾 保存输入", command=self._save_inputs).pack(side='left', padx=4)
         ttk.Button(f, text="📂 加载输入", command=self._load_inputs).pack(side='left', padx=4)
         ttk.Separator(f, orient='vertical').pack(side='left', fill='y', padx=8)
-        ttk.Button(f, text="🔀 预览交叉分组", command=self._preview_cross).pack(side='left', padx=4)
+        ttk.Button(f, text="🔀 交叉分组", command=self._preview_cross).pack(side='left', padx=4)
         ttk.Button(f, text="▶ 计算总成功率", command=self._do_calc).pack(side='left', padx=4)
         ttk.Separator(f, orient='vertical').pack(side='left', fill='y', padx=8)
         ttk.Button(f, text="📊 对手张数分布表", command=self._show_opponent_splits).pack(side='left', padx=4)
 
-    def _build_step4_rate(self):
-        outer = self._make_collapsible(self.root, " Step 4: 填写成功率 — 左栏选mask → 自动生成最简式，或右栏直接写表达式 ", row=4)
-        outer.columnconfigure(0, weight=1, uniform='step4')
-        outer.columnconfigure(1, weight=1, uniform='step4')
+    def _show_copy_toast(self, preview=""):
+        msg = "✓ 已复制到剪贴板"
+        if preview:
+            p = str(preview).replace('\n', ' ')
+            if len(p) > 40:
+                p = p[:40] + "…"
+            msg += f"  →  {p}"
+        toast = tk.Toplevel(self.root)
+        toast.overrideredirect(True)
+        toast.attributes('-topmost', True)
+        tk.Label(toast, text=msg, bg='#2d3748', fg='white', font=("", 10),
+                 padx=14, pady=8, bd=0).pack()
+        toast.update_idletasks()
+        pw = toast.winfo_width()
+        ph = toast.winfo_height()
+        self.root.update_idletasks()
+        rx = self.root.winfo_rootx()
+        ry = self.root.winfo_rooty()
+        rw = self.root.winfo_width()
+        rh = self.root.winfo_height()
+        x = rx + rw - pw - 20
+        y = ry + rh - ph - 50
+        toast.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+        toast.after(1500, toast.destroy)
 
-        left = ttk.LabelFrame(outer, text="未覆盖原子事件 (可多选)", padding=4)
-        left.grid(row=0, column=0, sticky='nsew', padx=(0, 4))
-        self.step4_left = left
+    def _bind_copy(self, widget):
+        def _do_copy(_evt=None):
+            text = widget.cget('text') if hasattr(widget, 'cget') else ''
+            if not text and hasattr(widget, 'get'):
+                text = widget.get()
+            text = str(text).strip()
+            if not text:
+                return
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text)
+            self.root.update()
+            self._show_copy_toast(text)
+        widget.bind('<Double-Button-1>', _do_copy)
+        widget.bind('<Button-3>', _do_copy)
+
+    def _build_step4_rate(self):
+        outer = self._make_collapsible(self.main_inner, " Step 4: 填写成功率 — 左栏选mask → 自动生成最简式，或右栏直接写表达式 ", row=4)
+        outer.columnconfigure(0, weight=0, minsize=300)
+        outer.columnconfigure(1, weight=1)
+
+        left_wrap = ttk.LabelFrame(outer, text="未覆盖原子事件 (可多选)", padding=4)
+        left_wrap.grid(row=0, column=0, sticky='nsew', padx=(0, 4))
+        left_canvas = tk.Canvas(left_wrap, highlightthickness=0, borderwidth=0)
+        left_vsb = ttk.Scrollbar(left_wrap, orient='vertical', command=left_canvas.yview)
+        left_canvas.configure(yscrollcommand=left_vsb.set)
+        left_canvas.pack(side='left', fill='both', expand=True)
+        left_vsb.pack(side='right', fill='y')
+        self.step4_left = ttk.Frame(left_canvas)
+        left_canvas.create_window((0, 0), window=self.step4_left, anchor='nw')
+
+        def _on_left_configure(ev):
+            left_canvas.configure(scrollregion=left_canvas.bbox('all'), width=ev.width)
+
+        def _on_left_canvas_configure(ev):
+            left_canvas.create_window((0, 0), window=self.step4_left, anchor='nw')
+            left_canvas.configure(scrollregion=left_canvas.bbox('all'))
+
+        self.step4_left.bind('<Configure>', _on_left_configure)
+        left_canvas.bind('<Configure>', _on_left_canvas_configure)
+        self._step4_left_canvas = left_canvas
+
+        def _bind_wheel(canv, frame):
+            def _on_wheel(ev):
+                canv.yview_scroll(int(-ev.delta / 120), 'units')
+            canv.bind('<Enter>', lambda e: canv.bind_all('<MouseWheel>', _on_wheel))
+            canv.bind('<Leave>', lambda e: canv.unbind_all('<MouseWheel>'))
+            frame.bind('<Enter>', lambda e: canv.bind_all('<MouseWheel>', _on_wheel))
+            frame.bind('<Leave>', lambda e: canv.unbind_all('<MouseWheel>'))
+            canv.bind('<MouseWheel>', _on_wheel)
+            frame.bind('<MouseWheel>', _on_wheel)
+
+        _bind_wheel(left_canvas, self.step4_left)
         self._step4_left_widgets = []
 
-        right = ttk.LabelFrame(outer, text="合并规则 (表达式 + 成功率)", padding=4)
-        right.grid(row=0, column=1, sticky='nsew', padx=(4, 0))
-        self.step4_right = right
+        right_wrap = ttk.LabelFrame(outer, text="合并规则 (表达式 + 成功率)", padding=4)
+        right_wrap.grid(row=0, column=1, sticky='nsew', padx=(4, 0))
+        right_canvas = tk.Canvas(right_wrap, highlightthickness=0, borderwidth=0)
+        right_vsb = ttk.Scrollbar(right_wrap, orient='vertical', command=right_canvas.yview)
+        right_canvas.configure(yscrollcommand=right_vsb.set)
+        right_canvas.pack(side='left', fill='both', expand=True)
+        right_vsb.pack(side='right', fill='y')
+        self.step4_right = ttk.Frame(right_canvas)
+        right_canvas.create_window((0, 0), window=self.step4_right, anchor='nw')
+
+        def _on_right_configure(ev):
+            right_canvas.configure(scrollregion=right_canvas.bbox('all'), width=ev.width)
+
+        def _on_right_canvas_configure(ev):
+            right_canvas.create_window((0, 0), window=self.step4_right, anchor='nw')
+            right_canvas.configure(scrollregion=right_canvas.bbox('all'))
+
+        self.step4_right.bind('<Configure>', _on_right_configure)
+        right_canvas.bind('<Configure>', _on_right_canvas_configure)
+        self._step4_right_canvas = right_canvas
+        _bind_wheel(right_canvas, self.step4_right)
 
         bottom = ttk.Frame(outer)
         bottom.grid(row=1, column=0, columnspan=2, sticky='we', pady=(6, 0))
         ttk.Button(bottom, text="🔁 生成最简式 (从左侧勾选)", width=24,
                    command=self._step4_simplify_checked).pack(side='left', padx=(0, 4))
         ttk.Button(bottom, text="+ 添加空规则", width=12,
-                   command=lambda: self._add_merge_rule_row()).pack(side='left', padx=4)
+                   command=self._add_merge_rule_row_and_render).pack(side='left', padx=4)
         ttk.Button(bottom, text="⟲ 刷新覆盖状态", width=14,
                    command=self._step4_refresh).pack(side='left', padx=4)
         self.step4_total_lbl = ttk.Label(bottom, text="★ 加权总成功率 = 待计算",
                                          font=("", 11, "bold"), foreground='#006')
-        self.step4_total_lbl.pack(side='right', padx=4)
+        self.step4_total_lbl.pack(side='left', padx=(16, 4))
 
     def _collect_inputs(self):
         groups_data = []
@@ -1344,6 +1532,8 @@ class BridgeApp:
                     gw['avoid_vars'][si][ri]['var'].set(True)
                     gw['avoid_vars'][si][ri]['btn'].config(
                         relief='sunken', bd=2, bg='#ef4444', fg='white', activebackground='#dc2626')
+            if gd.get('avoid'):
+                self._maybe_lock_avoid_row(i)
 
         self.else_rate_entry.delete(0, 'end')
         self.else_rate_entry.insert(0, str(data.get('else_rate', '0')))
@@ -1592,6 +1782,13 @@ class BridgeApp:
         self.merge_rules.append(rule)
         return rule
 
+    def _add_merge_rule_row_and_render(self):
+        self._add_merge_rule_row()
+        if self.atoms and self.groups:
+            self._render_step4(self.atoms, len(self.groups))
+            self._step4_refresh()
+        self._mark_dirty()
+
     def _get_merge_mask_set(self, expr, n_vars):
         if not expr or not expr.strip():
             return set()
@@ -1611,55 +1808,98 @@ class BridgeApp:
         self._step4_owner_by_mask = {}
         self._step4_rule_labels = []
 
-        hdr = ttk.Frame(self.step4_left)
-        hdr.pack(fill='x')
-        ttk.Label(hdr, text="☑", width=3, anchor='center', font=("", 9, "bold")).grid(row=0, column=0)
-        ttk.Label(hdr, text="mask", width=8, anchor='w', font=("", 9, "bold")).grid(row=0, column=1)
-        ttk.Label(hdr, text="概率 Pr", width=11, anchor='e', font=("", 9, "bold")).grid(row=0, column=2)
-        ttk.Label(hdr, text="命中组", anchor='w', font=("", 9, "bold")).grid(row=0, column=3, sticky='w', padx=(6, 0))
-        ttk.Label(hdr, text="大牌示例", width=9, anchor='center', font=("", 9, "bold")).grid(row=0, column=4, padx=(6, 0))
-        hdr.columnconfigure(3, weight=1)
+        c = ttk.Frame(self.step4_left)
+        c.pack(fill='x')
+        c.columnconfigure(3, weight=1)
+
+        ttk.Label(c, text="mask", anchor='w', font=("", 9, "bold")).grid(row=0, column=1, sticky='w')
+        ttk.Label(c, text="概率", anchor='e', font=("", 9, "bold")).grid(row=0, column=2, sticky='e', padx=(8, 0))
+        ttk.Label(c, text="命中组", anchor='w', font=("", 9, "bold")).grid(row=0, column=3, sticky='w', padx=(8, 0))
+        ttk.Label(c, text="组合数", anchor='center', font=("", 9, "bold")).grid(row=0, column=4, sticky='ew', padx=(10, 0))
+        ttk.Label(c, text="大牌", anchor='center', font=("", 9, "bold")).grid(row=0, column=5, sticky='ew', padx=(6, 0))
 
         hidden_count = 0
+        row_idx = 1
         for a in atoms:
             if a['weight'] == 0:
                 hidden_count += 1
                 continue
             mask_str = f"{a['mask']:0{ng}b}"
-            prob_str = f"{a['prob'] * 100:.4f}%"
+            prob_str = f"{a['prob'] * 100:.2f}%"
             hit_text = "(无)" if a['mask'] == 0 else \
                 ' + '.join(f'G{i + 1}' for i in a['hit'])
 
-            row = ttk.Frame(self.step4_left)
-            row.pack(fill='x', pady=1)
-            row.columnconfigure(3, weight=1)
+            hit_union = frozenset()
+            if self.groups:
+                for i in range(len(self.groups)):
+                    if (a['mask'] >> i) & 1:
+                        g = self.groups[i]
+                        hit_union |= g.get('must_have', frozenset()) | g.get('avoid', frozenset())
+            merged_set = set()
+            for cards_fs, _w in self.mask_samples.get(a['mask'], []):
+                key_cards = set()
+                for cid in cards_fs:
+                    if rank_of(cid) == TEN_RANK and cid not in hit_union:
+                        continue
+                    key_cards.add(cid)
+                merged_set.add(frozenset(key_cards))
+            combo_n = len(merged_set)
+
+            r = row_idx
+            row_widgets = []
             var = tk.BooleanVar(value=False)
-            ttk.Checkbutton(row, variable=var, command=self._step4_left_check_changed).grid(row=0, column=0)
-            ttk.Label(row, text=mask_str, width=8, anchor='w').grid(row=0, column=1)
-            ttk.Label(row, text=prob_str, width=11, anchor='e').grid(row=0, column=2)
-            ttk.Label(row, text=hit_text, anchor='w').grid(row=0, column=3, sticky='w', padx=(6, 0))
-            ttk.Button(row, text="👁 查看", width=8,
-                       command=lambda m=a['mask']: self._show_samples(m)).grid(row=0, column=4, padx=(6, 0))
+            chk = ttk.Checkbutton(c, variable=var, command=self._step4_left_check_changed)
+            chk.grid(row=r, column=0, sticky='w', padx=(0, 2))
+            row_widgets.append(chk)
+            w_mask = ttk.Label(c, text=mask_str, anchor='w')
+            w_mask.grid(row=r, column=1, sticky='w', padx=(0, 4))
+            self._bind_copy(w_mask)
+            row_widgets.append(w_mask)
+            w_prob = ttk.Label(c, text=prob_str, anchor='e')
+            w_prob.grid(row=r, column=2, sticky='e', padx=(4, 4))
+            self._bind_copy(w_prob)
+            row_widgets.append(w_prob)
+            w_hit = ttk.Label(c, text=hit_text, anchor='w')
+            w_hit.grid(row=r, column=3, sticky='w', padx=(6, 4))
+            self._bind_copy(w_hit)
+            row_widgets.append(w_hit)
+            w_combo = ttk.Label(c, text=str(combo_n), anchor='center', foreground='#555')
+            w_combo.grid(row=r, column=4, sticky='ew', padx=(6, 4))
+            self._bind_copy(w_combo)
+            row_widgets.append(w_combo)
+            w_btn = ttk.Button(c, text="👁", width=2,
+                       command=lambda m=a['mask']: self._show_samples(m))
+            w_btn.grid(row=r, column=5, sticky='ew', padx=(4, 0))
+            row_widgets.append(w_btn)
 
             self._step4_left_widgets.append({
                 'mask': a['mask'],
                 'var': var,
-                'frame': row,
                 'covered': False,
+                'widgets': row_widgets,
             })
+            row_idx += 1
 
         if hidden_count > 0:
             ttk.Label(self.step4_left,
                       text=f"(隐藏 {hidden_count} 个无分布mask)",
                       foreground='#888', font=("", 8, "italic")).pack(anchor='w', pady=(2, 0))
 
-        header = ttk.Frame(self.step4_right)
-        header.pack(fill='x')
-        ttk.Label(header, text="表达式", width=24, font=("", 9, "bold")).grid(row=0, column=0, padx=2, sticky='w')
-        ttk.Label(header, text="成功率(%)", width=10, font=("", 9, "bold")).grid(row=0, column=1, padx=2, sticky='w')
-        ttk.Label(header, text="覆盖预览", font=("", 9, "bold")).grid(row=0, column=2, padx=2, sticky='w')
-        ttk.Label(header, text="", width=3).grid(row=0, column=3)
-        header.columnconfigure(2, weight=1)
+        rc = ttk.Frame(self.step4_right)
+        rc.pack(fill='both', expand=True)
+        rc.columnconfigure(0, weight=0, minsize=150)
+        rc.columnconfigure(1, weight=0, minsize=70)
+        rc.columnconfigure(2, weight=1)
+        rc.columnconfigure(3, weight=0, minsize=38)
+        rc.columnconfigure(4, weight=0, minsize=38)
+        rc.columnconfigure(5, weight=0, minsize=72)
+
+        ttk.Label(rc, text="表达式", anchor='w', font=("", 9, "bold")).grid(row=0, column=0, sticky='w')
+        ttk.Label(rc, text="成功率", anchor='w', font=("", 9, "bold")).grid(row=0, column=1, padx=2, sticky='w')
+        ttk.Label(rc, text="覆盖", anchor='w', font=("", 9, "bold")).grid(row=0, column=2, sticky='w')
+        ttk.Label(rc, text="详情", anchor='center', font=("", 9, "bold")).grid(row=0, column=3, sticky='ew')
+        ttk.Label(rc, text="大牌", anchor='center', font=("", 9, "bold")).grid(row=0, column=4, sticky='ew')
+        ttk.Label(rc, text="▲▼", anchor='center', font=("", 9, "bold")).grid(row=0, column=5, sticky='ew')
 
         pending = getattr(self, '_pending_merge_rules', None)
         if pending:
@@ -1672,22 +1912,29 @@ class BridgeApp:
             self._add_merge_rule_row()
 
         for i, rule in enumerate(self.merge_rules):
-            row = ttk.Frame(self.step4_right)
-            row.pack(fill='x', pady=1)
-            row.columnconfigure(2, weight=1)
-            rule['row_frame'] = row
+            r = i + 1
+            expr_entry = ttk.Entry(rc, textvariable=rule['expr_var'])
+            expr_entry.grid(row=r, column=0, sticky='we')
+            rate_entry = ttk.Entry(rc, textvariable=rule['rate_var'])
+            rate_entry.grid(row=r, column=1, padx=2, sticky='we')
+            rule['coverage_lbl'] = ttk.Label(rc, text="", foreground='#555')
+            rule['coverage_lbl'].grid(row=r, column=2, padx=2, sticky='we')
+            self._bind_copy(rule['coverage_lbl'])
 
-            expr_entry = ttk.Entry(row, textvariable=rule['expr_var'], width=24)
-            expr_entry.grid(row=0, column=0, padx=2, sticky='we')
-            rate_entry = ttk.Entry(row, textvariable=rule['rate_var'], width=10)
-            rate_entry.grid(row=0, column=1, padx=2, sticky='w')
-            rule['coverage_lbl'] = ttk.Label(row, text="", foreground='#555')
-            rule['coverage_lbl'].grid(row=0, column=2, padx=2, sticky='we')
+            ttk.Button(rc, text="详情", width=4,
+                       command=lambda idx=i: self._show_rule_coverage_detail(idx)).grid(row=r, column=3, sticky='ew')
+            ttk.Button(rc, text="大牌", width=4,
+                       command=lambda idx=i: self._show_merge_rule_samples(idx)).grid(row=r, column=4, sticky='ew')
 
-            del_btn = tk.Button(row, text="✕", width=2, relief='flat', bd=1,
-                                fg='#b91c1c', font=("", 9, "bold"),
-                                command=lambda idx=i: self._delete_merge_rule(idx))
-            del_btn.grid(row=0, column=3, padx=(4, 0))
+            btn_row = ttk.Frame(rc)
+            btn_row.grid(row=r, column=5, sticky='w')
+            tk.Button(btn_row, text="▲", width=2, relief='flat', bd=1,
+                      command=lambda idx=i: self._move_merge_rule(idx, -1)).pack(side='left', padx=(0, 1))
+            tk.Button(btn_row, text="▼", width=2, relief='flat', bd=1,
+                      command=lambda idx=i: self._move_merge_rule(idx, +1)).pack(side='left', padx=(0, 1))
+            tk.Button(btn_row, text="✕", width=2, relief='flat', bd=1,
+                      fg='#b91c1c', font=("", 9, "bold"),
+                      command=lambda idx=i: self._delete_merge_rule(idx)).pack(side='left')
 
             rule['expr_var'].trace_add('write', lambda *_: (self._step4_refresh(), self._mark_dirty()))
             rule['rate_var'].trace_add('write', lambda *_: (self._step4_refresh(), self._mark_dirty()))
@@ -1709,11 +1956,13 @@ class BridgeApp:
                 continue
             masks_in_atoms = {a['mask'] for a in self.atoms if a['weight'] > 0}
             actual_hit = ms & masks_in_atoms
-            covered_str = ', '.join(f"{m:0{n_vars}b}" for m in sorted(actual_hit))
             total_prob = sum(a['prob'] for a in self.atoms if a['mask'] in actual_hit)
-            rule['coverage_lbl'].config(
-                text=f"[{covered_str}] Pr={total_prob*100:.2f}%",
-                foreground='#15803d' if actual_hit else '#b45309')
+            if actual_hit:
+                rule['coverage_lbl'].config(
+                    text=f"{len(actual_hit)}m Pr={total_prob*100:.2f}%",
+                    foreground='#15803d')
+            else:
+                rule['coverage_lbl'].config(text="无命中", foreground='#b45309')
 
         all_covered = set()
         for rule in self.merge_rules:
@@ -1730,12 +1979,12 @@ class BridgeApp:
             mask = item['mask']
             is_cov = mask in all_covered and mask in masks_in_atoms
             item['covered'] = is_cov
-            for child in item['frame'].winfo_children():
+            for w in item['widgets']:
                 try:
-                    if isinstance(child, ttk.Button):
-                        child.config(state='normal')
+                    if isinstance(w, (ttk.Button, tk.Button)):
+                        w.config(state='normal')
                     else:
-                        child.config(state='disabled' if is_cov else 'normal')
+                        w.config(state='disabled' if is_cov else 'normal')
                 except tk.TclError:
                     pass
 
@@ -1770,6 +2019,7 @@ class BridgeApp:
         else:
             self.merge_rules[empty_rule_idx]['expr_var'].set(simplified)
         self._step4_refresh()
+        self._mark_dirty()
 
     def _validate_merge_rules(self):
         if not self.atoms:
@@ -1860,6 +2110,18 @@ class BridgeApp:
         if self.atoms:
             self._render_step4(self.atoms, len(self.groups))
         self._step4_refresh()
+        self._mark_dirty()
+
+    def _move_merge_rule(self, idx, delta):
+        new_idx = idx + delta
+        if new_idx < 0 or new_idx >= len(self.merge_rules):
+            return
+        self.merge_rules[idx], self.merge_rules[new_idx] = \
+            self.merge_rules[new_idx], self.merge_rules[idx]
+        if self.atoms:
+            self._render_step4(self.atoms, len(self.groups))
+        self._step4_refresh()
+        self._mark_dirty()
 
     def _show_opponent_splits(self):
         win = tk.Toplevel(self.root)
@@ -1905,18 +2167,42 @@ class BridgeApp:
             sel = tree.selection()
             if sel:
                 vals = tree.item(sel[0], 'values')
+                text = '\t'.join(vals)
                 self.root.clipboard_clear()
-                self.root.clipboard_append('\t'.join(vals))
+                self.root.clipboard_append(text)
+                self.root.update()
+                self._show_copy_toast(text)
             else:
                 lines = ['我方持牌\t对手缺张\t分布\t概率\t不坏于此']
                 for item in tree.get_children():
                     vals = tree.item(item, 'values')
                     if vals and vals[0]:
                         lines.append('\t'.join(vals))
+                text = '\n'.join(lines)
                 self.root.clipboard_clear()
-                self.root.clipboard_append('\n'.join(lines))
+                self.root.clipboard_append(text)
+                self.root.update()
+                self._show_copy_toast(f"{len(tree.get_children())} 行 TSV")
 
-        tree.bind('<Double-1>', _copy_row_or_all)
+        def _copy_cell(evt):
+            row_id = tree.identify_row(evt.y)
+            col_id = tree.identify_column(evt.x)
+            if not row_id or not col_id:
+                return
+            col_idx = int(col_id.replace('#', '')) - 1
+            vals = tree.item(row_id, 'values')
+            if col_idx < 0 or col_idx >= len(vals):
+                return
+            text = str(vals[col_idx]).strip()
+            if not text:
+                return
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text)
+            self.root.update()
+            self._show_copy_toast(text)
+
+        tree.bind('<Double-1>', _copy_cell)
+        tree.bind('<Button-3>', _copy_cell)
         tree.bind('<Return>', _copy_row_or_all)
         tree.bind('<Control-c>', _copy_row_or_all)
 
@@ -1926,7 +2212,7 @@ class BridgeApp:
                    command=_copy_row_or_all).pack(side='left', padx=2)
         ttk.Button(btn_row, text="📋 复制全部 (TSV，可粘Excel)",
                    command=_copy_row_or_all).pack(side='left', padx=2)
-        ttk.Label(btn_row, text="提示：选中一行后回车复制；没选中行时复制整张表。",
+        ttk.Label(btn_row, text="提示：双击/右键=复制该格；Ctrl+C/回车=复制整行；没选中行时点第二个按钮复制整张表。",
                   foreground='#888', font=("", 8, "italic")).pack(side='right')
 
         scroll = ttk.Scrollbar(win, orient='vertical', command=tree.yview)
@@ -2008,21 +2294,121 @@ class BridgeApp:
             text=f"▶ 你方 {own} 张 → 对手 {missing} 张。最可能分布：{missing // 2 + missing % 2}-{missing // 2}",
             foreground='#006')
 
-    def _show_samples(self, mask):
-        samples = self.mask_samples.get(mask, [])
-        if not samples:
+    def _show_rule_coverage_detail(self, rule_idx):
+        if not self.atoms or not self.groups:
+            messagebox.showinfo("提示", "请先计算")
+            return
+        n_vars = len(self.groups)
+        rule = self.merge_rules[rule_idx]
+        expr = rule['expr_var'].get().strip()
+        if not expr:
+            messagebox.showinfo("提示", "该规则表达式为空")
+            return
+        try:
+            ms = self._get_merge_mask_set(expr, n_vars)
+        except ValueError as e:
+            messagebox.showerror("错误", f"表达式解析失败: {e}")
             return
 
+        masks_in_atoms = {a['mask'] for a in self.atoms if a['weight'] > 0}
+        actual_hit = sorted(ms & masks_in_atoms)
+        total_prob = sum(a['prob'] for a in self.atoms if a['mask'] in actual_hit)
+        atom_by_mask = {a['mask']: a for a in self.atoms}
+
+        win = tk.Toplevel(self.root)
+        win.title(f"规则{rule_idx+1} 覆盖详情: {expr}")
+        win.geometry("560x440")
+
+        top = ttk.Frame(win)
+        top.pack(fill='x', padx=10, pady=(10, 4))
+        ttk.Label(top, text=f"覆盖 {len(actual_hit)} 个mask   总概率={total_prob*100:.4f}%   表达式: {expr}",
+                  font=("", 10, "bold"), foreground='#064').pack(anchor='w')
+
+        mid_wrap = ttk.Frame(win)
+        mid_wrap.pack(fill='both', expand=True, padx=10, pady=6)
+        mid_canvas = tk.Canvas(mid_wrap, highlightthickness=0, borderwidth=0)
+        mid_vsb = ttk.Scrollbar(mid_wrap, orient='vertical', command=mid_canvas.yview)
+        mid_canvas.configure(yscrollcommand=mid_vsb.set)
+        mid_canvas.pack(side='left', fill='both', expand=True)
+        mid_vsb.pack(side='right', fill='y')
+        mid_frame = ttk.Frame(mid_canvas)
+        mid_canvas.create_window((0, 0), window=mid_frame, anchor='nw')
+
+        mid_frame.bind('<Configure>',
+                       lambda _e: mid_canvas.configure(scrollregion=mid_canvas.bbox('all')))
+        mid_canvas.bind('<Configure>',
+                       lambda e: mid_canvas.create_window(
+                           (0, 0), window=mid_frame, anchor='nw', width=e.width))
+
+        ttk.Label(mid_frame, text="mask", width=10, font=("", 9, "bold")).grid(row=0, column=0, padx=4, sticky='w')
+        ttk.Label(mid_frame, text="概率 Pr", width=12, font=("", 9, "bold")).grid(row=0, column=1, padx=4, sticky='e')
+        ttk.Label(mid_frame, text="命中组", font=("", 9, "bold")).grid(row=0, column=2, padx=4, sticky='w')
+        ttk.Label(mid_frame, text="大牌", width=5, font=("", 9, "bold")).grid(row=0, column=3, padx=4, sticky='')
+        ttk.Label(mid_frame, text="", width=3).grid(row=0, column=4)
+        mid_frame.columnconfigure(2, weight=1)
+
+        if not actual_hit:
+            ttk.Label(mid_frame, text="(没有命中任何有分布的mask)",
+                      foreground='#a00').grid(row=1, column=0, columnspan=5, pady=10)
+        else:
+            for ri, m in enumerate(actual_hit, start=1):
+                a = atom_by_mask.get(m, {})
+                hit = a.get('hit', [])
+                hit_text = "(无)" if not hit else ' + '.join(f'G{i+1}' for i in hit)
+                ttk.Label(mid_frame, text=f"{m:0{n_vars}b}", width=10).grid(row=ri, column=0, padx=4, sticky='w')
+                ttk.Label(mid_frame, text=f"{a.get('prob', 0)*100:.4f}%", width=12).grid(row=ri, column=1, padx=4, sticky='e')
+                ttk.Label(mid_frame, text=hit_text).grid(row=ri, column=2, padx=4, sticky='w')
+                ttk.Button(mid_frame, text="👁", width=3,
+                           command=lambda mm=m: self._show_samples(mm)).grid(row=ri, column=3, padx=4, sticky='')
+
+        btms = ttk.Frame(win)
+        btms.pack(fill='x', pady=(0, 10))
+        ttk.Button(btms, text="关闭", command=win.destroy).pack()
+
+    def _show_merge_rule_samples(self, rule_idx):
+        if not self.atoms or not self.groups:
+            messagebox.showinfo("提示", "请先计算")
+            return
+        n_vars = len(self.groups)
+        rule = self.merge_rules[rule_idx]
+        expr = rule['expr_var'].get().strip()
+        if not expr:
+            messagebox.showinfo("提示", "该规则表达式为空")
+            return
+        try:
+            ms = self._get_merge_mask_set(expr, n_vars)
+        except ValueError as e:
+            messagebox.showerror("错误", f"表达式解析失败: {e}")
+            return
+        masks_in_atoms = {a['mask'] for a in self.atoms if a['weight'] > 0}
+        actual_hit = ms & masks_in_atoms
+        if not actual_hit:
+            messagebox.showinfo("样例", "该规则覆盖的 mask 没有大牌组合样例")
+            return
+        self._show_samples_from_masks(actual_hit, title_suffix=f"规则{rule_idx+1}: {expr}")
+
+    def _show_samples(self, mask):
+        self._show_samples_from_masks({mask}, title_suffix=f"mask={mask:0{len(self.groups or [])}b}")
+
+    def _show_samples_from_masks(self, masks, title_suffix=""):
+        matched = []
+        total_w = 0
         hit_union = frozenset()
-        if self.groups:
-            for i in range(len(self.groups)):
-                if (mask >> i) & 1:
-                    g = self.groups[i]
-                    hit_union |= g.get('must_have', frozenset()) | g.get('avoid', frozenset())
+        for m in masks:
+            for cards_fs, w in self.mask_samples.get(m, []):
+                matched.append((cards_fs, w))
+                total_w += w
+            if self.groups:
+                for i in range(len(self.groups)):
+                    if (m >> i) & 1:
+                        g = self.groups[i]
+                        hit_union |= g.get('must_have', frozenset()) | g.get('avoid', frozenset())
+        if not matched:
+            messagebox.showinfo("样例", "没有大牌组合样例")
+            return
 
         merged = {}
-        total_w = 0
-        for cards_fs, w in samples:
+        for cards_fs, w in matched:
             key_cards = set()
             for cid in cards_fs:
                 if rank_of(cid) == TEN_RANK and cid not in hit_union:
@@ -2030,49 +2416,55 @@ class BridgeApp:
                 key_cards.add(cid)
             key = frozenset(key_cards)
             merged[key] = merged.get(key, 0) + w
-            total_w += w
 
-        top5 = sorted(merged.items(), key=lambda x: -x[1])[:self.sample_count]
-
+        topN = sorted(merged.items(), key=lambda x: -x[1])[:self.sample_count]
         my_shape = [int(e.get()) for e in self.shape_entries]
 
         win = tk.Toplevel(self.root)
-        win.title(f"大牌示例 — mask={mask:0{len(self.groups or [])}b}")
+        win.title(f"大牌示例 — {title_suffix}" if title_suffix else "大牌示例")
         win.geometry("1600x900")
 
         row_f = ttk.Frame(win)
         row_f.pack(fill='both', expand=True, padx=20, pady=20)
+        for s in range(1, 5):
+            row_f.columnconfigure(s, uniform='suit', weight=1)
 
-        ttk.Label(row_f, text=f"该原子事件共 {len(samples):,} 种大牌组合，"
-                              f"(合并10后 {len(merged):,} 种)  权重 {total_w:,}",
-                  font=("", 18, "bold")).grid(row=0, column=0, columnspan=8, sticky='w', pady=(0, 16))
+        total_B = sum(ww for ml in self.mask_samples.values() for _, ww in ml)
+        ttk.Label(row_f,
+                  text=f"覆盖 {len(masks)} 个mask   共 {len(matched):,} 种大牌组合  (合并10后 {len(merged):,} 种)"
+                       f"  权重 {total_w:,}  在 |B|={total_B:,} 中占 {total_w/total_B*100:.4f}%",
+                  font=("", 16, "bold"), foreground='#064').grid(row=0, column=0, columnspan=8, sticky='w', pady=(0, 12))
 
-        ttk.Label(row_f, text="牌型:", font=("", 16, "bold")).grid(row=1, column=0, padx=8, sticky='w')
+        ttk.Label(row_f, text="牌型:", font=("", 14, "bold")).grid(row=1, column=0, padx=8, sticky='w')
         for s in range(4):
-            suit_lbl = tk.Label(row_f, text=f"{SUITS[s]}{my_shape[s]}", fg=SUIT_COLORS[s],
-                                font=("", 20, "bold"))
-            suit_lbl.grid(row=1, column=s + 1, padx=8, sticky='w')
+            tk.Label(row_f, text=f"{SUITS[s]}{my_shape[s]}", fg=SUIT_COLORS[s],
+                     font=("", 18, "bold")).grid(row=1, column=s + 1, padx=8, sticky='')
 
-        for idx, (cards_fs, w_sum) in enumerate(top5):
+        for idx, (cards_fs, w_sum) in enumerate(topN):
             sample_row = 2 + idx
-            ttk.Label(row_f, text=str(idx + 1), width=3, font=("", 18)).grid(row=sample_row, column=0, padx=4, sticky='w')
+            ttk.Label(row_f, text=str(idx + 1), width=3, font=("", 14)).grid(row=sample_row, column=0, padx=4, sticky='w')
             for s in range(4):
-                suit_cards = sorted([cid for cid in cards_fs if suit_of(cid) == s], key=lambda c: rank_of(c))
-                text = ' '.join(RANK_LABELS[rank_of(cid)] for cid in suit_cards) if suit_cards else '—'
-                lbl = tk.Label(row_f, text=text, fg=SUIT_COLORS[s], font=("Consolas", 30, "bold"))
-                lbl.grid(row=sample_row, column=s + 1, padx=8, pady=8, sticky='w')
+                text = format_suit_display(cards_fs, s, my_shape[s], hit_union)
+                tk.Label(row_f, text=text, fg=SUIT_COLORS[s], font=("Consolas", 26, "bold")).grid(
+                    row=sample_row, column=s + 1, padx=8, pady=6, sticky='')
 
-        bottom_row = 2 + len(top5)
+        bottom_row = 2 + len(topN)
         excluded_by_suit = []
         for s in range(4):
             cards = sorted([cid for cid in self.excluded if suit_of(cid) == s], key=lambda c: rank_of(c))
             excluded_by_suit.append(cards)
 
-        ttk.Label(row_f, text="我方:", font=("", 16, "bold")).grid(row=bottom_row, column=0, padx=8, sticky='w', pady=(16, 0))
+        sep_row = bottom_row
+        ttk.Separator(row_f, orient='horizontal').grid(
+            row=sep_row, column=0, columnspan=5, sticky='ew', pady=(12, 8))
+
+        my_row = sep_row + 1
+        ttk.Label(row_f, text="我方:", font=("", 14, "bold")).grid(
+            row=my_row, column=0, padx=8, sticky='w')
         for s in range(4):
             text = ' '.join(RANK_LABELS[rank_of(cid)] for cid in excluded_by_suit[s]) if excluded_by_suit[s] else '—'
-            lbl = tk.Label(row_f, text=text, fg=SUIT_COLORS[s], font=("Consolas", 22, "bold"))
-            lbl.grid(row=bottom_row, column=s + 1, padx=8, sticky='w', pady=(16, 0))
+            tk.Label(row_f, text=text, fg=SUIT_COLORS[s], font=("Consolas", 20, "bold")).grid(
+                row=my_row, column=s + 1, padx=8, sticky='')
 
         ttk.Button(win, text="关闭", command=win.destroy).pack(pady=8)
 
