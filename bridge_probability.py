@@ -122,6 +122,7 @@ class BridgeApp:
         self.sample_count = 10
         self._dirty = False
         self._auto_save_job = None
+        self._recalc_job = None
         self.merge_rules = []
         self.sample_rates = {}
 
@@ -231,17 +232,29 @@ class BridgeApp:
         self.hcp_lbl.config(text="HCP:" if is_mini else "HCP 范围:")
         for s in range(4):
             self.shape_min_entries[s].config(state='normal')
-            self.shape_max_entries[s].config(state=('disabled' if is_mini else 'normal'))
             if is_mini:
+                self.shape_max_entries[s].grid_remove()
                 self.shape_tilde_labels[s].grid_remove()
             else:
+                self.shape_max_entries[s].grid()
                 self.shape_tilde_labels[s].grid()
         self.hcp_min_entry.config(state='normal')
-        self.hcp_max_entry.config(state=('disabled' if is_mini else 'normal'))
         if is_mini:
+            self.hcp_max_entry.grid_remove()
             self.hcp_tilde_label.grid_remove()
         else:
+            self.hcp_max_entry.grid()
             self.hcp_tilde_label.grid()
+        for w in self.controls_row_widgets:
+            if is_mini:
+                w.grid_remove()
+            else:
+                w.grid()
+        for cb in self.controls_widgets:
+            cb.config(state=('disabled' if is_mini else 'readonly'))
+        for w in (self.keycard_entry, self.trump_suit_combo):
+            if w is not None:
+                w.config(state=('disabled' if is_mini else 'normal'))
         if is_mini:
             self._mini_sync_max()
             self.ace_mode_combo['values'] = ['不限', 'A 的数量']
@@ -252,11 +265,6 @@ class BridgeApp:
                 var.set('不限')
         else:
             self.ace_mode_combo['values'] = ['不限', 'A 的数量', '关键张']
-        for cb in self.controls_widgets:
-            cb.config(state=('disabled' if is_mini else 'readonly'))
-        for w in (self.keycard_entry, self.trump_suit_combo):
-            if w is not None:
-                w.config(state=('disabled' if is_mini else 'normal'))
         self._mark_dirty()
 
     # ── Step 1: 排除牌 ──
@@ -356,12 +364,17 @@ class BridgeApp:
         self.trump_suit_combo.bind('<<ComboboxSelected>>', lambda ev: self._mark_dirty())
         self._on_ace_mode_change()
 
-        ttk.Label(f, text="前两轮控制:").grid(row=3, column=0, sticky='w', padx=2, pady=(6, 0))
         self.controls_vars = []
         self.controls_widgets = []
+        self.controls_row_widgets = []
+        lbl_title = ttk.Label(f, text="前两轮控制:")
+        lbl_title.grid(row=3, column=0, sticky='w', padx=2, pady=(6, 0))
+        self.controls_row_widgets.append(lbl_title)
         for s in range(4):
-            tk.Label(f, text=SUITS[s], fg=SUIT_COLORS[s],
-                     font=("", 10, "bold")).grid(row=3, column=s * 2 + 1, padx=(8, 0), pady=(6, 0), sticky='e')
+            lbl_s = tk.Label(f, text=SUITS[s], fg=SUIT_COLORS[s],
+                     font=("", 10, "bold"))
+            lbl_s.grid(row=3, column=s * 2 + 1, padx=(8, 0), pady=(6, 0), sticky='e')
+            self.controls_row_widgets.append(lbl_s)
             var = tk.StringVar(value='不限')
             self.controls_vars.append(var)
             cb = ttk.Combobox(f, textvariable=var, width=5,
@@ -369,10 +382,13 @@ class BridgeApp:
             cb.grid(row=3, column=s * 2 + 2, padx=(0, 4), pady=(6, 0))
             cb.bind('<<ComboboxSelected>>', lambda ev: self._mark_dirty())
             self.controls_widgets.append(cb)
+            self.controls_row_widgets.append(cb)
 
-        ttk.Label(f, text="(A/K 或 单张/缺门)",
-                  foreground='#888', font=("", 8, "italic")).grid(
+        lbl_hint = ttk.Label(f, text="(A/K 或 单张/缺门)",
+                  foreground='#888', font=("", 8, "italic"))
+        lbl_hint.grid(
             row=3, column=9, columnspan=8, sticky='w', padx=4, pady=(6, 0))
+        self.controls_row_widgets.append(lbl_hint)
 
     def _controls_to_tuple(self):
         mapping = {'不限': 0, '有': 1, '无': -1}
@@ -568,6 +584,7 @@ class BridgeApp:
         self._update_group_hcp_labels()
         self._update_avoid_toggle_state(self.n_groups_ui - 1)
         self._mark_dirty()
+        self._schedule_recalc()
 
     def _count_avoid(self, idx):
         gw = self.group_widgets[idx]
@@ -623,6 +640,7 @@ class BridgeApp:
         self._renumber_groups()
         self._adjust_merge_rules_for_group_delete(idx, old_n, new_n)
         self._mark_dirty()
+        self._schedule_recalc()
 
     def _adjust_merge_rules_for_group_delete(self, deleted_idx, old_n, new_n):
         for rule in self.merge_rules:
@@ -762,6 +780,7 @@ class BridgeApp:
                        fg=SUIT_COLORS[si], activebackground='#e0e0e0')
         self._update_group_hcp_labels()
         self._mark_dirty()
+        self._schedule_recalc()
 
     def _toggle_avoid_btn(self, suit_vars, si, ri, active_color='#ef4444', gw=None):
         entry = suit_vars[si][ri]
@@ -786,6 +805,7 @@ class BridgeApp:
         if group_idx >= 0:
             self._maybe_lock_avoid_row(group_idx)
         self._mark_dirty()
+        self._schedule_recalc()
 
     def _refresh_group_buttons(self):
         for gw in self.group_widgets:
@@ -1717,6 +1737,13 @@ class BridgeApp:
         if self._auto_save_job:
             self.root.after_cancel(self._auto_save_job)
         self._auto_save_job = self.root.after(600, self._auto_save)
+
+    def _schedule_recalc(self):
+        if not self.atoms:
+            return
+        if self._recalc_job:
+            self.root.after_cancel(self._recalc_job)
+        self._recalc_job = self.root.after(600, self._do_calc)
 
     def _auto_save(self):
         self._auto_save_job = None
