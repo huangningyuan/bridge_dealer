@@ -1,0 +1,168 @@
+{
+  "excluded": [
+    "c3",
+    "c5",
+    "c9",
+    "d3",
+    "d4",
+    "d5",
+    "dA",
+    "hA",
+    "hJ",
+    "s5",
+    "s7",
+    "sA",
+    "sK"
+  ],
+  "bridge_type": "mini",
+  "shape_min": [
+    "1",
+    "4",
+    "6",
+    "2"
+  ],
+  "shape_max": [
+    "1",
+    "4",
+    "6",
+    "2"
+  ],
+  "hcp_min": "15",
+  "hcp_max": "15",
+  "ace_mode": "A 的数量",
+  "ace": "0",
+  "keycard": "",
+  "trump_suit": "♠",
+  "controls": [
+    "不限",
+    "不限",
+    "不限",
+    "不限"
+  ],
+  "groups": [
+    {
+      "must": [
+        "cK",
+        "cQ"
+      ],
+      "avoid": []
+    },
+    {
+      "must": [
+        "dK"
+      ],
+      "avoid": []
+    },
+    {
+      "must": [
+        "dQ"
+      ],
+      "avoid": []
+    },
+    {
+      "must": [
+        "dJ"
+      ],
+      "avoid": []
+    },
+    {
+      "must": [
+        "dT"
+      ],
+      "avoid": []
+    },
+    {
+      "must": [
+        "sQ"
+      ],
+      "avoid": []
+    },
+    {
+      "must": [
+        "hK"
+      ],
+      "avoid": []
+    }
+  ],
+  "else_rate": "0",
+  "sample_count": 10,
+  "atomic_rates": {},
+  "merge_rules": [
+    {
+      "expr": "",
+      "rate": ""
+    }
+  ],
+  "sample_rates": {},
+  "auto": {
+    "contract": "6♦",
+    "west_hcp": "1",
+    "suit_patterns": [
+      [
+        {
+          "play_type": "大牌顶张",
+          "lead_source": "不限",
+          "cond_groups": [
+            {
+              "suit_len_min": 0,
+              "suit_len_max": 13,
+              "must_have": [],
+              "avoid": [],
+              "alt_suit_conds": [],
+              "cross_honor_conds": []
+            }
+          ],
+          "success_tricks": 2,
+          "success_losers": 0,
+          "fail_tricks": 2,
+          "fail_losers": 0,
+          "_hp_key": null
+        },
+        {
+          "play_type": "大牌顶张",
+          "lead_source": "不限",
+          "cond_groups": [
+            {
+              "suit_len_min": 0,
+              "suit_len_max": 13,
+              "must_have": [],
+              "avoid": [],
+              "alt_suit_conds": [],
+              "cross_honor_conds": []
+            }
+          ],
+          "success_tricks": 3,
+          "success_losers": 0,
+          "fail_tricks": 3,
+          "fail_losers": 0,
+          "_hp_key": null
+        },
+        {
+          "play_type": "大牌顶张",
+          "lead_source": "不限",
+          "cond_groups": [
+            {
+              "suit_len_min": 0,
+              "suit_len_max": 13,
+              "must_have": [],
+              "avoid": [],
+              "alt_suit_conds": [],
+              "cross_honor_conds": []
+            }
+          ],
+          "success_tricks": 3,
+          "success_losers": 0,
+          "fail_tricks": 3,
+          "fail_losers": 0,
+          "_hp_key": [
+            0,
+            []
+          ]
+        }
+      ],
+      [],
+      [],
+      []
+    ]
+  }
+}

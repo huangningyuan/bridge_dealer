@@ -3,15 +3,20 @@
 ## 项目结构
 
 ```
-bridge_cards.py      ← 底层：牌张编码、HCP、花色文本、枚举、原子事件计算
-bridge_logic.py      ← 逻辑：LogicExprParser + Quine-McCluskey 质蕴含化简
-bridge_dist.py       ← 概率：双边花色分布硬编码表 + 安全公式求值器
-bridge_probability.py ← UI：BridgeApp 主类（Tkinter），聚合上面三个模块
-test_engine.py       ← 单元测试（cards / logic / dist 纯函数部分）
-build_exe.py         ← PyInstaller 打包脚本
+bridge_cards.py       ← 底层：牌张编码、HCP、花色文本、枚举、原子事件计算（208行）
+bridge_logic.py       ← 逻辑：LogicExprParser + Quine-McCluskey 质蕴含化简（329行）
+bridge_dist.py        ← 概率：双边花色分布硬编码表 + 安全公式求值器（90行）
+bridge_auto.py        ← 自动分析：HonorPattern/CondGroup/PlayPattern/Scenario + 交叉组合 + 签名合并（477行）
+bridge_ui_config.py   ← UI 共享常量：HANDS_DIR、CONTRACT_NAMES、exact_k/cum_k、play_types 持久化（63行）
+bridge_ui_core.py     ← Mixin：Step0-3 构建、持久化、计算管线 _do_calc、枚举（~1600行）
+bridge_ui_step4.py    ← Mixin：Step4 合并规则、半自动分析、花色/打法配置（~1360行）
+bridge_ui_dialogs.py  ← Mixin：所有弹窗（样例窗口、公式计算器、对手分布表等）（~880行）
+bridge_probability.py ← 薄壳：多继承组合 BridgeApp(BridgeAppCore, Step4, Dialogs) + re-export（112行）
+test_engine.py        ← 单元测试（cards / logic / dist / auto 纯函数部分）
+build_exe.py          ← PyInstaller 打包脚本
 hands/
-  default.json       ← 自动保存（每 600ms 防抖）
-  *.json             ← 用户手动保存/加载
+  default.json        ← 自动保存（每 600ms 防抖）
+  *.json              ← 用户手动保存/加载
 ```
 
 ## 依赖方向（严格单向，不能反过来）
@@ -23,10 +28,24 @@ bridge_logic    （依赖 cards 的 enumerate_all；只用 itertools）
    ↑
 bridge_dist     （独立；只用 math + bridge_cards 的 card_text / _suit_counts）
    ↑
-bridge_probability  （UI 层，import 上面三个）
+bridge_auto     （依赖 cards 的 card_text/hcp_of/enumerate_all + dist 的 exact_dist/not_worse + logic 的 simplify_masks_to_terms）
+   ↑
+bridge_ui_config    （依赖 cards 的 SUITS + auto 的 HonorPattern + pathlib/json）
+   ↑
+bridge_ui_core      （依赖 cards/logic/auto/config）
+   ↑
+bridge_ui_step4     （依赖 cards/logic/auto/dist/config）
+   ↑
+bridge_ui_dialogs   （依赖 cards/dist/auto/config）
+   ↑
+bridge_probability  （薄壳：import 全部 mixin + re-export 三个底层模块的 API）
 ```
 
-禁止 cards import logic，禁止 logic import dist，禁止 dist import UI 任何东西。跨模块测试用 `test_engine.py` 只测前三个模块。
+禁止 cards import logic，禁止 logic import dist，禁止 dist import UI 任何东西。跨模块测试用 `test_engine.py` 只测 cards / logic / dist / auto 纯函数部分。
+
+**Mixin 合并规则**：BridgeApp 通过多继承组合 BridgeAppCore → BridgeAppStep4 → BridgeAppDialogs。各 mixin 通过 `self.xxx` 跨 mixin 调用方法，IDE 静态分析会报"未解析引用"——这是正常现象，Python 运行时 MRO 会正确找到。
+
+**切分边界**：如果新增了纯函数逻辑，放到 bridge_auto.py（或更底层 cards/logic/dist）；如果是 UI 构建/事件回调，看职责归到 Core/Step4/Dialogs 之一；BridgeApp 薄壳只加 import 和 `pass`。
 
 ## 规则 A：新输入控件必须接入自动保存
 
@@ -128,6 +147,37 @@ cards → logic → dist → UI。跨模块逻辑下沉到底层模块，UI 层�
 
 控件引用需在 `__init__` 和 `_build_constraints` 中预先保存为实例变量（如 `self.shape_tilde_labels`、`self.hcp_tilde_label`、`self.controls_widgets`）。
 
+## 规则 M：Mixin 文件必须显式导入所有用到的名字
+
+切分后每个 mixin（`bridge_ui_core.py`, `bridge_ui_step4.py`, `bridge_ui_dialogs.py`）是**独立 Python 模块**。原来在 `bridge_probability.py` 里全局可用的名字（函数、类、常量、stdlib），现在必须在每个文件头部显式 `from xxx import yyy`。
+
+**检查方法**：用 AST 扫描对比"文件中使用的名字"vs"文件头部 import 的名字"。以下是可直接运行的检查脚本思路：
+
+```python
+import ast
+with open('bridge_ui_xxx.py', encoding='utf-8') as f:
+    tree = ast.parse(f.read())
+# 1. 收集所有 import 的名字
+imported = set()
+for node in tree.body:
+    if isinstance(node, ast.ImportFrom):
+        for a in node.names: imported.add(a.asname or a.name)
+# 2. 收集所有 Name 节点（排除 self、builtins、文件内定义的函数）
+used = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+# 3. 差集 = 缺失的导入
+missing = used - imported - set(dir(__builtins__))
+# 4. 在 bridge_cards / bridge_logic / bridge_dist / bridge_auto / bridge_ui_config / stdlib 中查找
+```
+
+**不要依赖"运行时从 bridge_probability.py re-export 能找到"**——IDE 静态分析不会跨文件追踪 mixin 合并，会导致 Pylance 报大量"未解析引用"警告。这些警告虽然运行时不影响，但会掩盖真正的 bug。
+
+常见容易漏掉的导入：
+- `collections.defaultdict`（在多个 mixin 里用）
+- `math.comb`（bridge_ui_step4.py / dialogs.py）
+- `bridge_dist.exact_dist`, `bridge_dist.not_worse`（公式计算器注入变量）
+- `bridge_logic.simplify_masks_to_expr`（注意：不是 `simplify_masks_to_terms`）
+- `bridge_ui_config.cum_k`, `bridge_ui_config.exact_k`（概率计算）
+
 ## 扩展清单（加新功能时照着过）
 
 1. **新输入控件（Entry/Checkbutton/Combobox）**
@@ -154,6 +204,13 @@ cards → logic → dist → UI。跨模块逻辑下沉到底层模块，UI 层�
    - [ ] 在 `test_engine.py` 加单元测试
    - [ ] 更新 `API_REFERENCE.md` 中的签名说明
 
+6. **修改 / 切分 mixin 文件**
+   - [ ] 每个文件头部显式 import 所有用到的名字（规则 M），用 AST 扫描检查脚本验证
+   - [ ] 用 py_compile 编译所有 9 个 .py 文件确认无语法错误
+   - [ ] 用 `hasattr(app, method_name)` 对比切分前后的方法列表，确保零丢失
+   - [ ] 逐个触发所有对话框入口点（`_open_auto_calc_dialog`, `_open_suit_dialog`, `_show_samples`, `_show_opponent_splits` 等），捕获 NameError
+   - [ ] 跑 `test_engine.py` 确认计算引擎输出不变
+
 ## 已知坑
 
 | 坑 | 解法 |
@@ -168,3 +225,7 @@ cards → logic → dist → UI。跨模块逻辑下沉到底层模块，UI 层�
 | Combobox state | 迷你桥牌禁用用 `'disabled'`，启用用 `'readonly'`（不是 `'normal'`） |
 | `_restore_inputs` 填写被 `_clear_all` 后的 disabled 控件 | 填之前先 re-enable，填完最后才调 `_on_bridge_type_change` |
 | `enumerate_all` DFS 预剪枝 | 剩余张数计算用 `range(s, 4)`（包含当前花色），HCP 上界用 4（每张最多 4 点） |
+| **Mixin 切分丢失方法**（今天踩过） | 切完必须对比 git HEAD 的方法列表，用 `ast` 解析确保零丢失。`_do_calc` 是典型的边界方法，在两个 mixin 之间容易被跳过 |
+| **IDE 报跨 mixin "未解析引用"**（正常现象） | Core/Step4/Dialogs 三个 mixin 互相调 `self._xxx`，单文件静态分析看不到。不要因此加多余的 import |
+| **`CondGroup.matches_self` 必须检查 avoid 字段** | 只判断 must_have 会导致飞牌成功率被错算（HK 不在 West 但 must_have 不含 HK，avoid 含 HK 才能排除） |
+| **相同打法合并 key 不能用 pattern_id** | 必须用 `_pp_signature(pp)`（play_type + tricks + losers + cond_groups），否则相同打法不同 HCP 被拆成不同 play_group |

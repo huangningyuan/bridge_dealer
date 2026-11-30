@@ -127,6 +127,58 @@ _render_samples(..., mask_for_step4=mask, n_vars=...)
 
 计算器公式结果范围 **[0,1]**（小数），自动 ×100 填回 Entry 的百分比。超出 [0,1] 会截断并警告。
 
+## 半自动计算管线（bridge_auto）
+
+```
+用户点 "半自动成功率计算" 按钮
+    │
+    ▼
+_open_auto_calc_dialog() → 弹出合约配置弹窗
+ ├── 解析定约名 → parse_contract(name) → (level, suit, is_major)
+ ├── 输入北家将牌张数 → suit_len_N
+ ├── 输入西家 HCP 上限 → west_hcp（可选，None=不限制）
+ └── 配置打法类型/成功墩数/宕墩数
+    │
+    ▼
+_run_auto_combination()
+ ├── 对每个花色:
+ │   enumerate_north_honor_patterns(excluded_S, suit, suit_len_N, must_have, avoid, focus_honors)
+ │       → List[HonorPattern] 北家该花色的大牌组合（带 West/East pool）
+ │
+ │   compute_lead_in_probability(excluded_S, suit, suit_len_N)
+ │       → float 飞牌成功率概率
+ │
+ │   HonorPattern.is_in_west_pool(cid) + card_in_west_prob(cid, west_hcp, outside_hcp)
+ │       → 带 HCP 限制的条件概率（飞牌场景 HK 必不在 West）
+ │
+ ├── cross_combine(four_suit_patterns, play_patterns_by_suit, target_tricks, target_losers, n_vars_by_suit)
+ │   → List[Scenario] 四花色交叉组合生成的场景列表
+ │
+ ├── compute_total_success_probability(scenarios) → 加权总成功率
+ │
+ ├── aggregate_scenarios_by_mask(scenarios)
+ │   用 _pp_signature(pp) 作分组 key: (play_type + tricks + losers + cond_groups签名)
+ │   → 相同打法不同大牌分布自动归并（从32组降到2组）
+ │
+ └── scenarios_to_step4_groups(scenarios, target_tricks, target_losers)
+     → 自动填充 Step4 合并规则（按覆盖概率 Pr 倒序排列）
+```
+
+### 关键数据结构
+
+| 类 | 作用 |
+|---|---|
+| `HonorPattern` | 北家某花色的大牌组合，包含 `must_have`/`avoid`/`west_pool`/`east_pool` |
+| `CondGroup` | 打法条件组（必须/避免/花色张数），`matches_self(cards_fs)` 判断场景是否命中 |
+| `PlayPattern` | 完整打法模式：`play_type` + `success` + `fail` + `cond_groups[]` |
+| `Scenario` | 四花色大牌组合 × 打法模式 = 一个带权重的计算场景 |
+
+### 概率计算要点
+
+- **飞牌场景**：`CondGroup.matches_self` 必须同时检查 `must_have` 和 `avoid`，否则 HK 在 West/East 分布被错误匹配（之前 bug 导致成功率 50% 而非 100%）
+- **条件 HCP 概率**：`card_in_west_prob(cid, west_hcp, outside_hcp)` 当 `west_hcp=None` 时返回 0.5；有限制时按比例缩放
+- **打法签名合并**：`_pp_signature(pp)` 替代 `pattern_id` 作为分组 key，相同打法名自动归并
+
 ## 自动保存时机
 
 ```python

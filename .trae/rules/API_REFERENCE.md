@@ -242,3 +242,197 @@ _validate_all → _collect_all_for_calc → _run_enumeration
 | `controls: [true/false,...]` | `['不限'/'有'/'无']` | true→'有', false→'不限' |
 | `controls: [1/-1/0,...]` | `['有'/'无'/'不限']` | 直接映射 |
 | `controls: 缺失` | 全 `'不限'` | — |
+
+---
+
+## bridge_auto.py（自动分析，今天新增）
+
+### 合约解析与概率计算
+
+| 函数 | 作用 |
+|---|---|
+| `parse_contract(name)` | `"4♥"` → `(4, 1, True)` 返回 (level, suit_idx, is_major) |
+| `compute_lead_in_probability(excluded_S, suit, suit_len_N)` | 飞牌成功概率（北家引，西家缺门） |
+| `compute_outside_hcp(excluded_S)` | 剩余未排除牌的总 HCP |
+| `card_in_west_prob(cid, west_hcp, outside_hcp)` | 指定牌在 West 的条件概率（west_hcp=None 时返回 0.5，公式 `(W - h/2) / (O - h)`，`W < h` 返回 0） |
+| `joint_hcp_probability(must_west, must_east, free_cards, west_hcp, east_hcp, outside_hcp)` | **联合概率估计核心函数**（见下） |
+
+### joint_hcp_probability — 联合概率估计
+
+完整建模 West/East 两边的 HCP 预算约束，而非独立概率乘积。
+
+**分解公式**：
+```
+P(总) = P(must_west 全在 W) × P(must_east 全在 E)
+      × P(自由大牌分配满足 HCP 约束 | must 条件已满足)
+```
+
+| 部分 | 计算方式 |
+|---|---|
+| `p_must_w` | 对 must_west 每张算 `card_in_west_prob(c, W, O)` 连乘（W=None 时 0.5） |
+| `p_must_e` | 对 must_east 每张算 `1 - card_in_west_prob(c, W, O)` 连乘 |
+| `free_total` | 枚举自由大牌所有 2^F 种 West/East 分配，对每种算概率乘积，**仅计入**同时满足 `must_w_hcp + free_W_hcp ≤ W` 和 `must_e_hcp + free_E_hcp ≤ E` 的可行分配 |
+
+**硬保底**（直接返回 0）：
+- `must_w_hcp > W` → West 装不下必须持有的大牌
+- `must_e_hcp > E` → East 装不下必须持有的大牌
+
+**退避策略**：F > 12 时直接返回 `p_must_w × p_must_e`（自由牌太多，跳过枚举）。
+
+**在 weight_factor 中的调用**：
+```python
+must_west = {cid for cid in cond_group.must_have if hp.is_in_west_pool(cid)}
+must_east = {cid for cid in cond_group.avoid if hp.is_in_west_pool(cid)}
+
+# 全局 west_pool 大牌 = 所有大牌 - excluded_S - 北家四花色已持有的大牌
+all_pool_honors = {全部大牌 cid | cid ∉ excluded_S 且 cid ∉ north_held}
+free_cards = all_pool_honors - must_west - must_east
+
+joint_p = joint_hcp_probability(must_west, must_east, free_cards,
+                                west_hcp, outside_hcp - west_hcp, outside_hcp)
+```
+
+### 三组 must_have/avoid 语义对比（极其重要！）
+
+代码里存在三套 `must_have` / `avoid`，分别约束不同对象，绝不能混淆：
+
+| 组 | 约束对象 | 代码位置 | 语义 | 作用 |
+|---|---|---|---|---|
+| **① Step3 groups** | **北家（明手）** 必须持有 | `step3_groups[i]['must_have']` / `['avoid']` | 北家枚举 all_results 时做 mask 条件：`mh.issubset(cards_fs)` 且 `av.isdisjoint(cards_fs)` | 决定哪些北家持牌组合被纳入自动分析范围，也决定 `suit_focus_honors` 提取哪些大牌作为 honor_set 的候选 |
+| **② CondGroup.must_have/avoid** | **西家**（West pool 条件概率） | `pp.cond_groups[i].must_have` / `avoid` | `weight_factor` 里查 `hp.is_in_west_pool(cid)`：这些大牌如果在 West，飞牌成功；avoid 则在 West 时失败 | 计算打法成功概率权重。**不检查北家！**北家是否有这些大牌由 `_hp_key` 精确匹配负责 |
+| **③ CondGroup.cross_honor_conds** | **北家**（跨花色 honor_set） | `pp.cond_groups[i].cross_honor_conds` | `cross_check` 里 `mh.issubset(hps_all[s].honor_set)` — 检查北家在**其他花色**是否必须有某大牌 | 跨花色条件（如"打 ♠ 的打法要求北家 ♥ 不能有 Q"） |
+
+**`_hp_key`**（PlayPattern 主键） = 北家某花色 honor_set 的精确 tuple，用于匹配用户配置的打法到对应的北家持牌场景。匹配不到则 fallback `_make_default_play_pattern(hp)`。
+
+### CondGroup 类
+
+打法条件组——描述某花色打法的概率权重条件。
+
+```python
+CondGroup(
+    suit_len_min,              # int 西家该花色最少张数（默认 0）
+    suit_len_max,              # Optional[int] 西家该花色最多张数（None=任意）
+    must_have=frozenset(),     # frozenset[int] 西家 pool 中必须有的大牌（用于飞牌目标等）
+    avoid=frozenset(),         # frozenset[int] 西家 pool 中避免有的大牌
+    alt_suit_conds=[],         # [(suit_idx, lmin, lmax), ...] 其他花色西家张数条件
+    cross_honor_conds=[],      # [(suit_idx, must, avoid), ...] 其他花色北家 honor_set 条件
+)
+```
+
+| 方法 | 作用 |
+|---|---|
+| `matches_self(hp)` | 只检查 **北家 honor_set 不包含 `avoid`**。**不再检查 `must_have`！**（must_have 由 weight_factor 处理 West pool） |
+| `cross_check(hps_all)` | 检查 `cross_honor_conds` 指定的跨花色北家 honor_set 条件 |
+| `_west_len_weight(suit_out)` | 根据 suit_len_min/max 计算西家长度匹配的概率权重（用 `exact_dist` 加总） |
+| `cross_alt_weight(hps_all)` | `alt_suit_conds` 指定的跨花色西家长度概率权重 |
+| `weight_factor(hp, hps_all)` | **核心概率计算**：先 `_west_len_weight`，再**保底检查**（见下），然后对每个 `must_have` 查 `hp.is_in_west_pool(cid)` 乘以 `card_in_west_prob(cid, west_hcp, outside_hcp)`（或默认 0.5），对 `avoid` 则乘以 `(1 - card_in_west_prob)`，最后乘 `cross_alt_weight` |
+
+**HCP 保底检查**（`w_hcp` 不为 None 时）：
+1. `must_hs > w_hcp` → 0（West 必须持有的大牌 HCP 总和超 West 上限）
+2. `avoid_hs > o_hcp - w_hcp` → 0（East 必须持有的大牌 HCP 总和超 East 隐含上限）
+   - `must_hs` = 所有在 `west_pool` 中的 `must_have` 大牌 HCP 之和（排除南家已拿的、北家已拿的），West 必须持有 → 加进 West HCP
+   - `avoid_hs` = 所有在 `west_pool` 中的 `avoid` 大牌 HCP 之和，**必须在 East** → 加进 East HCP
+   - `o_hcp - w_hcp` = East 隐含 HCP 上限（在外大牌总 HCP - West 上限）
+
+### PlayPattern 类
+
+完整的打法模式。
+
+```python
+PlayPattern(
+    pattern_id,          # str 唯一标识（合并时不使用，用 signature 替代）
+    play_type,           # str 打法名，如 "大牌顶张", "飞牌", "安全打法"
+    lead_source,         # str 首攻条件："不限" / "被首攻" / "不被首攻"
+    cond_groups,         # List[CondGroup] 概率条件组（必须至少一个）
+    success_tricks,      # int 成功时赢墩数
+    success_losers,      # int 成功时输墩数
+    fail_tricks,         # int 失败时赢墩数
+    fail_losers,         # int 失败时输墩数
+    _hp_key,             # Optional[tuple[int]] 北家 honor_set 精确键，None 表示匹配所有 honor_set
+)
+```
+
+| 方法 | 作用 |
+|---|---|
+| `matches(hp)` | 若有 `group_expr`（布尔表达式），则用 `eval_logic_expr` 判断；否则检查任意 cond_group 的 `matches_self` |
+| `cross_check(hps_all)` | 检查任意 cond_group 的 `cross_check` |
+| `adjusted_weight_factor(hp, hps_all)` | **总成功率计算入口**：先应用 `lead_source` 系数（被首攻 × `hp.lead_in_p`），再累加所有通过 `matches_self` + `cross_check` 过滤的 cond_group 的 `weight_factor` |
+
+### HonorPattern 类
+
+北家某花色大牌组合的运行时表示（由 `_cross_combine_direct` 构造）。
+
+```python
+HonorPattern(
+    suit,                # int 花色 0~3
+    honor_set,           # frozenset[int] 北家持有的该花色**全部大牌**（含聚焦大牌 + 非聚焦大牌）
+    honor_hcp,           # int honor_set 的 HCP 合计
+    suit_len_N,          # int 北家该花色总张数
+    suit_out,            # int 东西两家合计持有的该花色张数 = 13 - excluded_S - suit_len_N
+    lead_in_p,           # float 北家被首攻的概率
+    fill_weight,         # float 填充权重（组合数 C）
+    excluded_S,          # frozenset[int] 南家已排除的牌
+    hit_mask,            # int Step3 mask
+    mask_set,            # frozenset[int] 单元素 mask 集合
+    west_hcp_target,     # Optional[int] 西家 HCP 上限（用于条件概率）
+    outside_hcp,         # int 剩余未排除牌的总 HCP
+)
+```
+
+| 方法/属性 | 作用 |
+|---|---|
+| `is_in_west_pool(cid)` | **关键！** 判断某大牌是否可能在 West：`cid not in excluded_S and cid not in honor_set` |
+| `is_in_east_pool(cid)` | 同理，且 `not is_in_west_pool(cid)` 等价 |
+
+### 核心管线函数
+
+| 函数 | 作用 |
+|---|---|
+| `_cross_combine_direct(all_results, play_patterns_by_suit, target_tricks, target_losers, step3_groups, excluded_S, west_hcp_target)` | 把 enumerate_all 结果直接按 `step3_groups` 归并 honor_set → 构造四花色 hps → 匹配 pps → 选最佳打法组合 → 对所有 16 种成功/失败分支算加权成功率 |
+| `_make_default_play_pattern(hp)` | 匹配不到任何用户配置 pp 时的 fallback：根据北家持有的顶大牌数算默认 tricks，success_losers=0, fail_losers=0 |
+| `cross_combine(...)` | 旧版入口（无 all_results 时走枚举器路线） |
+| `compute_total_success_probability(scenarios)` | 加权总成功率 |
+| `aggregate_scenarios_by_mask(scenarios)` | 用 `_pp_signature(pp)` 作分组 key，相同打法不同大牌分布自动归并 |
+| `_pp_signature(pp)` | 生成打法唯一签名：`(play_type, success_tricks, success_losers, fail_tricks, fail_losers, cond_groups元组)` |
+| `scenarios_to_step4_groups(scenarios, target_tricks, target_losers)` | 把自动分析结果转成 Step4 可识别的合并规则数据 |
+
+### 2024-11-30 修复的关键 Bug
+
+| Bug | 修复 |
+|---|---|
+| `CondGroup.matches_self` 检查 `must_have ⊆ honor_set` — 但 must_have 语义是西家条件！北家没这些牌时 pp 被错误跳过 | 移除 must_have 检查，matches_self 只检查北家 avoid。must_have 交给 `weight_factor` 里的 `is_in_west_pool` 逻辑 |
+| `_hp_key` 包含冗余 mask 字段导致跨 mask 打法匹配失败 | `_hp_key` 简化为仅 honor_set tuple，旧 JSON 自动兼容 |
+| 空 honor_set（如北家没聚焦大牌场景）`if pp._hp_key` 误判为 False | 全链路改用 `pp._hp_key is not None` 判断 |
+| 点 "+" 新加的打法行没绑 trace → 改值不触发 is_default=False → 保存时被跳过 | trace 绑定收进 `_add_pp_row` 内部，所有创建方式统一处理 |
+| `card_in_west_prob(cid, W, O)` 公式 `(W-h)/(O-h)` 在 `W==h` 时返回 0 — West HCP 上限刚好卡着某大牌 HCP 时，该大牌在 West 的概率被错误算成 0 | 改为 `(W-h/2)/(O-h)`，给 cid 留"半档 HCP 缓冲"，保证 `W>=h` 时有正概率。加边界 `if W<h: return 0`（West 上限比牌还低不可能持有） |
+| `_cross_combine_direct` 归并 key 只用 Step3 聚焦大牌 → 北家持有非聚焦大牌（如 ♥Q、♠J、♦T）被错误合并到同一 HonorPattern → `honor_set` 遗漏这些牌 → `is_in_west_pool` 误判它们可能在 West → `joint_hcp_probability` 的 free_cards 多算 → 概率被严重压低（overall_rate 从正确的 ~0.65 降到 0.077） | 归并 key 改为 `(mask, 全部四花色 honor_set tuple, suit_lens tuple)`；打法匹配时用 `honor_set & suit_focus_honors` 取聚焦子集对比 `_hp_key` |
+
+---
+
+## bridge_ui_config.py（UI 共享常量，今天新增）
+
+| 导出 | 作用 |
+|---|---|
+| `HANDS_DIR` | `Path('hands')` JSON 保存目录 |
+| `DEFAULT_SAVE` | `HANDS_DIR / 'default.json'` |
+| `CONTRACT_NAMES` | `['1♠', '1♥', '1♦', '1♣', '2♠', ..., '7♣']` 全部定约名列表 |
+| `_DEFAULT_PLAY_TYPES` | `[('top', '顶张', ...), ('finesse', '飞牌', ...), ('ruff', '将吃', ...), ...]` 默认打法配置 |
+| `_load_play_types()` | 从 `HANDS_DIR / 'play_types.json'` 加载用户自定义打法类型 |
+| `_save_play_types(data)` | 保存到 `play_types.json` |
+| `exact_k(m, k, probs)` | m 个独立事件恰好 k 个发生的概率 |
+| `cum_k(m, k, probs)` | m 个独立事件至少 k 个发生的概率 |
+
+---
+
+## BridgeApp Mixin 归属
+
+原来的单一 BridgeApp 已拆分为三个 mixin + 一个薄壳。所有方法分散在：
+
+| Mixin 文件 | 方法数 | 职责 |
+|---|---|---|
+| `bridge_ui_core.py` → `BridgeAppCore` | ~51 | Step0-3 构建、持久化 `_collect_inputs/_restore_inputs`、计算管线 `_do_calc/_validate_all/_run_enumeration` |
+| `bridge_ui_step4.py` → `BridgeAppStep4` | ~21 | Step4 合并规则构建 `_render_step4`、半自动分析入口 `_open_auto_calc_dialog/_run_auto_combination`、花色/打法配置 |
+| `bridge_ui_dialogs.py` → `BridgeAppDialogs` | ~11 | 所有弹窗：`_render_samples/_show_samples/_show_opponent_splits` + 计算器弹窗 |
+| `bridge_probability.py` | 薄壳 | `class BridgeApp(Core, Step4, Dialogs): pass` + re-export 底层模块 |
+
+**IDE 跨 mixin 调用提示**：如果某个方法（如 `_do_calc`）在 core 里，但 step4 里的代码写了 `self._do_calc()`，IDE 静态分析会报"未解析引用"。这是正常的——Python 运行时 MRO 会正确合并三个 mixin 的方法表。

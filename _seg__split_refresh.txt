@@ -1,0 +1,19 @@
+    def _split_refresh(self):
+        if not hasattr(self, '_split_tree'):
+            return
+        own = self.split_var.get()
+        if own < 4 or own > 12:
+            return
+        missing = 13 - own
+        tree = self._split_tree
+        tree.selection_remove(tree.selection())
+        for item in tree.get_children():
+            vals = tree.item(item, 'values')
+            if vals and str(vals[0]).startswith(f"{own}"):
+                tree.see(item)
+                tree.selection_set(item)
+                break
+        self.split_detail_lbl.config(
+            text=f"▶ 你方 {own} 张 → 对手 {missing} 张。最可能分布：{missing // 2 + missing % 2}-{missing // 2}",
+            foreground='#006')
+

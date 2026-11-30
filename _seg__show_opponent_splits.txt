@@ -1,0 +1,140 @@
+    def _show_opponent_splits(self):
+        win = tk.Toplevel(self.root)
+        win.title("📊 对手花色张数分布表")
+        win.geometry("640x560")
+        win.transient(self.root)
+        win.grab_set()
+
+        intro = ttk.Label(win,
+                          text="在桥牌中，若你方（N+S）在某花色共有 N 张，则对手（E+W）有 (13−N) 张。\n"
+                               "下表按分布整齐度排序（差值从小到大：4-4 排在 3-5 之前）。\n"
+                               "右列累积概率 = “不坏于该分布”的概率，覆盖你方持牌 2~9 张（对手缺张 11~4 张）。",
+                          justify='left', wraplength=600, font=("", 9))
+        intro.pack(padx=10, pady=(10, 6), anchor='w')
+
+        calc_frame = ttk.Frame(win)
+        calc_frame.pack(padx=10, pady=4, fill='x')
+        ttk.Label(calc_frame, text="💡 快速查我方持牌").pack(side='left')
+        self.split_var = tk.IntVar(value=8)
+        ttk.Spinbox(calc_frame, from_=2, to=10, width=4,
+                    textvariable=self.split_var, command=self._split_refresh,
+                    exportselection=False).pack(side='left', padx=6)
+        ttk.Button(calc_frame, text="显示该张数", command=self._split_refresh).pack(side='left', padx=4)
+        self.split_detail_lbl = ttk.Label(calc_frame, text="")
+        self.split_detail_lbl.pack(side='left', padx=10)
+
+        cols = ('own', 'missing', 'dist', 'prob', 'cum')
+        tree = ttk.Treeview(win, columns=cols, show='headings', height=22)
+        tree.pack(padx=10, pady=6, fill='both', expand=True)
+        tree.heading('own', text='我方持牌')
+        tree.heading('missing', text='对手缺张')
+        tree.heading('dist', text='东-西分布 (整齐→悬殊)')
+        tree.heading('prob', text='该分布概率')
+        tree.heading('cum', text='不坏于此 (≥该整齐度)')
+        tree.column('own', width=90, anchor='center')
+        tree.column('missing', width=90, anchor='center')
+        tree.column('dist', width=110, anchor='center')
+        tree.column('prob', width=120, anchor='e')
+        tree.column('cum', width=120, anchor='e')
+        tree.configure(selectmode='browse')
+
+        def _copy_row_or_all(evt=None):
+            sel = tree.selection()
+            if sel:
+                vals = tree.item(sel[0], 'values')
+                text = '\t'.join(vals)
+                self.root.clipboard_clear()
+                self.root.clipboard_append(text)
+                self.root.update()
+                self._show_copy_toast(text)
+            else:
+                lines = ['我方持牌\t对手缺张\t分布\t概率\t不坏于此']
+                for item in tree.get_children():
+                    vals = tree.item(item, 'values')
+                    if vals and vals[0]:
+                        lines.append('\t'.join(vals))
+                text = '\n'.join(lines)
+                self.root.clipboard_clear()
+                self.root.clipboard_append(text)
+                self.root.update()
+                self._show_copy_toast(f"{len(tree.get_children())} 行 TSV")
+
+        def _copy_cell(evt):
+            row_id = tree.identify_row(evt.y)
+            col_id = tree.identify_column(evt.x)
+            if not row_id or not col_id:
+                return
+            col_idx = int(col_id.replace('#', '')) - 1
+            vals = tree.item(row_id, 'values')
+            if col_idx < 0 or col_idx >= len(vals):
+                return
+            text = str(vals[col_idx]).strip()
+            if not text:
+                return
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text)
+            self.root.update()
+            self._show_copy_toast(text)
+
+        tree.bind('<Double-1>', _copy_cell)
+        tree.bind('<Button-3>', _copy_cell)
+        tree.bind('<Return>', _copy_row_or_all)
+        tree.bind('<Control-c>', _copy_row_or_all)
+
+        btn_row = ttk.Frame(win)
+        btn_row.pack(padx=10, pady=(2, 4), fill='x')
+        ttk.Button(btn_row, text="📋 复制选中行 (双击/回车)",
+                   command=_copy_row_or_all).pack(side='left', padx=2)
+        ttk.Button(btn_row, text="📋 复制全部 (TSV，可粘Excel)",
+                   command=_copy_row_or_all).pack(side='left', padx=2)
+        ttk.Label(btn_row, text="提示：双击/右键=复制该格；Ctrl+C/回车=复制整行；没选中行时点第二个按钮复制整张表。",
+                  foreground='#888', font=("", 8, "italic")).pack(side='right')
+
+        scroll = ttk.Scrollbar(win, orient='vertical', command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        scroll.place(relx=1.0, y=0, rely=1, anchor='ne', height=430)
+
+        for item in tree.get_children():
+            tree.delete(item)
+
+        for missing in range(2, 9):
+            own = 13 - missing
+            rows = []
+            for a in range(missing // 2 + 1):
+                b = missing - a
+                rows.append((a, b, _OPP_SPLIT_TABLE[missing][a]))
+            rows.sort(key=lambda x: abs(x[0] - x[1]))
+            cum = 0.0
+            for i, (a, b, p) in enumerate(rows):
+                cum += p
+                prob_pct = p * 100
+                cum_pct = cum * 100
+                if i == 0:
+                    tree.insert('', 'end', values=(
+                        f"{own} 张", f"{missing} 张",
+                        f"{a}-{b}",
+                        f"{prob_pct:.2f}%",
+                        f"≥{a}-{b}: {cum_pct:.2f}%",
+                    ))
+                else:
+                    tree.insert('', 'end', values=(
+                        "", "",
+                        f"{a}-{b}",
+                        f"{prob_pct:.2f}%",
+                        f"≥{a}-{b}: {cum_pct:.2f}%",
+                    ))
+
+            tree.insert('', 'end', values=("", "", "", "", ""))
+
+        for item in tree.get_children():
+            tree.item(item, tags=())
+        tree.tag_configure('highlight', background='#fff7ed')
+
+        note = ttk.Label(win,
+                         text="注：概率来自超几何分布公式 C(missing,a)·C(26−missing,13−a)/C(26,13)，对称分布已合并方向（如 3-2 含 2-3）。",
+                         foreground='#666', font=("", 8, "italic"))
+        note.pack(padx=10, pady=(0, 6), anchor='w')
+
+        self._split_tree = tree
+        self._split_refresh()
+

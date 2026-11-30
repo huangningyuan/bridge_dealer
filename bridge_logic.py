@@ -253,11 +253,11 @@ def _prime_implicants(minterms, n_vars):
                 for pi in groups[ki]:
                     for pj in groups[kj]:
                         if _can_merge(pi, pj, n_vars):
-                            pi['covered'] = True
-                            pj['covered'] = True
                             mt = _merge_legal(pi, pj, n_vars, minterms_set)
                             if mt is None:
                                 continue
+                            pi['covered'] = True
+                            pj['covered'] = True
                             key = (mt['mask'], mt['dc'])
                             if key not in merged_set:
                                 merged_set.add(key)
@@ -350,3 +350,28 @@ def simplify_masks_to_expr(mask_set, n_vars):
     return "||".join(prime_exprs)
 
 
+def simplify_masks_to_terms(mask_set, n_vars):
+    """返回最简 SOP 的每个素项表达式列表。"""
+    if not mask_set:
+        return ["0"]
+    if mask_set == set(range(1 << n_vars)):
+        return ["1"]
+
+    primes = _prime_implicants(list(mask_set), n_vars)
+    selected_indices = _essence_and_selection(primes, list(mask_set), n_vars)
+    if not selected_indices:
+        return ["0"]
+
+    def format_term(term):
+        parts = []
+        for b in range(n_vars):
+            if term['dc'] & (1 << b):
+                continue
+            name = f"G{b+1}"
+            if term['mask'] & (1 << b):
+                parts.append(name)
+            else:
+                parts.append(f"!{name}")
+        return "&".join(parts) if parts else "1"
+
+    return [format_term(primes[pi]) for pi in sorted(selected_indices)]

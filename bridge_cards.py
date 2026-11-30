@@ -11,7 +11,7 @@ HONOR_RANKS = [0, 1, 2, 3, 4]
 NON_HONOR_RANKS = list(range(5, 13))
 ACE_RANK = 0
 TEN_RANK = 4
-MAX_GROUPS = 8
+MAX_GROUPS = 12
 
 
 def card_id(suit, rank):
