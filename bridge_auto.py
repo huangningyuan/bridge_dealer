@@ -549,6 +549,9 @@ def cross_combine(four_suit_patterns, play_patterns_by_suit,
             hs_tuple = tuple(sorted(hp.honor_set))
             key_matched = [pp for pp in pps if pp._hp_key is not None and pp._hp_key == hs_tuple]
             if key_matched:
+                has_top = any(pp.play_type == '大牌顶张' and pp.success_losers == 0 for pp in key_matched)
+                if not has_top:
+                    key_matched.append(_make_default_play_pattern(hp))
                 filtered.append((hp, key_matched))
                 continue
             loose = []
@@ -556,6 +559,9 @@ def cross_combine(four_suit_patterns, play_patterns_by_suit,
                 if any(cg.matches_self(hp) for cg in pp.cond_groups):
                     loose.append(pp)
             if loose:
+                has_top = any(pp.play_type == '大牌顶张' and pp.success_losers == 0 for pp in loose)
+                if not has_top:
+                    loose.append(_make_default_play_pattern(hp))
                 filtered.append((hp, loose))
             else:
                 fallback = _make_default_play_pattern(hp)
@@ -668,9 +674,17 @@ def _cross_combine_direct(all_results, play_patterns_by_suit,
             matched = [pp for pp in play_patterns_by_suit[s] if pp._hp_key is not None and pp._hp_key == hs_tuple_sorted]
             if not matched:
                 matched = [_make_default_play_pattern(hps[s])]
+            else:
+                has_top = any(pp.play_type == '大牌顶张' and pp.success_losers == 0 for pp in matched)
+                if not has_top:
+                    matched.append(_make_default_play_pattern(hps[s]))
             valid = [pp for pp in matched if pp.cross_check(hps)]
             if not valid:
                 valid = [_make_default_play_pattern(hps[s])]
+            else:
+                has_top_v = any(pp.play_type == '大牌顶张' and pp.success_losers == 0 for pp in valid)
+                if not has_top_v:
+                    valid.append(_make_default_play_pattern(hps[s]))
             filtered_pps.append(valid)
 
         try:

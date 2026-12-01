@@ -124,14 +124,28 @@ class BridgeAppDialogs:
         for idx, (key_fs, entry) in enumerate(topN):
             w_sum = entry['weight']
             cards_fs = entry['first_cards']
-            sample_row = header_row + 1 + idx
+            sample_row = header_row + 1 + idx * 2
             ttk.Label(row_f, text=str(idx + 1), width=6, font=("", 14)
                       ).grid(row=sample_row, column=0, padx=4, sticky='')
+            shape_N_sample = [sum(1 for c in cards_fs if suit_of(c) == s) for s in range(4)]
+            actual_mask = 0
+            for gi, g in enumerate(self.groups or []):
+                mh = g.get('must_have', frozenset())
+                av = g.get('avoid', frozenset())
+                if mh.issubset(cards_fs) and av.isdisjoint(cards_fs):
+                    actual_mask |= (1 << gi)
             for s in range(4):
-                suit_count = sum(1 for c in cards_fs if suit_of(c) == s)
+                suit_count = shape_N_sample[s]
                 text = format_suit_display(cards_fs, s, suit_count, hit_union)
                 tk.Label(row_f, text=text, fg=SUIT_COLORS[s], font=("Consolas", 26, "bold")).grid(
                     row=sample_row, column=s + 1, padx=8, pady=6, sticky='')
+            suit_btn_row = sample_row + 1
+            for s in range(4):
+                btn_state = 'normal' if shape_N_sample[s] > 0 else 'disabled'
+                ttk.Button(row_f, text=f"{SUITS[s]}→", width=5, state=btn_state,
+                           command=lambda si=s, sm=actual_mask, sn=shape_N_sample:
+                               self._open_suit_dialog(si, sn, target_mask=sm)
+                           ).grid(row=suit_btn_row, column=s + 1, padx=8, pady=(0, 2), sticky='nsew')
             if show_rate_cols:
                 ttk.Label(row_f, text=f"{w_sum:,}", font=("", 12)).grid(row=sample_row, column=5, padx=8, sticky='')
                 ckey_full = ','.join(sorted(card_text(c) for c in cards_fs))
@@ -265,7 +279,7 @@ class BridgeAppDialogs:
                 ttk.Label(row_f, text=f"{row_pct:.2f}%", font=("", 12), foreground='#555').grid(
                     row=sample_row, column=8, padx=8, sticky='')
 
-        bottom_row = header_row + 1 + len(topN)
+        bottom_row = header_row + 1 + len(topN) * 2
         excluded_by_suit = []
         for s in range(4):
             cards = sorted([cid for cid in self.excluded if suit_of(cid) == s], key=lambda c: rank_of(c))
@@ -334,10 +348,16 @@ class BridgeAppDialogs:
                            command=lambda m=mask_for_step4: self._show_dfs_detail(m)).grid(
                     row=final_btns_row, column=1, columnspan=3, sticky='w', padx=8)
 
+        shape_N = [(lo + hi) // 2 for lo, hi in zip(my_shape_lo, my_shape_hi)]
+        suit_btn_row = final_btns_row + 1
+        for s in range(4):
+            btn_state = 'normal' if shape_N[s] > 0 else 'disabled'
+            ttk.Button(row_f, text=f"{SUITS[s]}打法", state=btn_state,
+                       command=lambda si=s: self._open_suit_dialog(si, shape_N)
+                       ).grid(row=suit_btn_row, column=s, padx=4, sticky='w')
+
         ttk.Button(row_f, text="关闭", command=win.destroy).grid(
-            row=final_btns_row,
-            column=0 if mask_for_step4 is None else 5 + extra_cols,
-            columnspan=5 + extra_cols, pady=8)
+            row=suit_btn_row, column=4, columnspan=1 + extra_cols, sticky='e', pady=8)
 
 
     def _show_dfs_detail(self, mask):
@@ -356,7 +376,7 @@ class BridgeAppDialogs:
             messagebox.showinfo("提示", "该 mask 没有可用的决策树数据")
             return
 
-        from bridge_cards import SUITS, rank_of, suit_of
+        from bridge_cards import SUITS, SUIT_COLORS, rank_of, suit_of
 
         suit_focus_honors = [frozenset() for _ in range(4)]
         for g in (getattr(self, 'groups', None) or []):
@@ -416,35 +436,24 @@ class BridgeAppDialogs:
             merged[tree_key] = (root, north_hs, w0 + tot_w)
         normalized = list(merged.values())
 
-        hdr = (f"mask={mask:0{len(self.groups or [])}b}  最优成功率 = {overall_rate:.2f}%\n"
-               f"北家持牌总权重 = {mask_w:,.0f}   "
-               f"该 mask 下共 {len(normalized)} 种不同打法场景")
-        ttk.Label(win, text=hdr, font=("", 12, "bold"), foreground='#064',
+        hdr = (f"mask={mask:0{len(self.groups or [])}b}  共 {len(normalized)} 种不同打法场景")
+        ttk.Label(win, text=hdr, font=("", 11, "bold"), foreground='#064',
                   justify='left', wraplength=1060).pack(padx=16, pady=(12, 6), anchor='w')
 
         for ei, (root, north_hs, tot_w) in enumerate(normalized):
 
-            frame = ttk.LabelFrame(inner, padding=8)
-            frame.pack(fill='x', padx=6, pady=6)
-
-            hs_parts = []
-            for s in range(4):
-                focus_hs = north_hs[s] & suit_focus_honors[s] if suit_focus_honors[s] else north_hs[s]
-                hs = [card_text(c) for c in focus_hs]
-                sl = top_sl[s] if s < len(top_sl) else len(north_hs[s])
-                hs_parts.append(f"{SUITS[s]}({sl}):{''.join(hs) if hs else '—'}")
-            hs_text = "  ".join(hs_parts)
+            frame = ttk.LabelFrame(inner, padding=6)
+            frame.pack(fill='x', padx=6, pady=4)
 
             if root and not root.get('is_leaf'):
-                frame.config(
-                    text=f"组合 #{ei+1}  北家=[{hs_text}]  权重={tot_w:,.0f}  最优成功率={root['node_rate']*100:.2f}%")
+                frame.config(text=f"组合 #{ei+1}  权重={tot_w:,.0f}  最优成功率={root['node_rate']*100:.2f}%")
             else:
-                frame.config(
-                    text=f"组合 #{ei+1}  北家=[{hs_text}]  权重={tot_w:,.0f}  无可行打法")
+                frame.config(text=f"组合 #{ei+1}  权重={tot_w:,.0f}  无可行打法")
 
             RANKS = ['A', 'K', 'Q', 'J', 'T', '9', '8', '7', '6', '5', '4', '3', '2']
-            north_full = []
-            south_full = []
+            RANK_CN = {'A':'顶张', 'K':'K', 'Q':'Q', 'J':'J', 'T':'T'}
+            north_frames = []
+            south_frames = []
             for s in range(4):
                 suit_cards = [cid for cid in range(52) if cid // 13 == s]
                 south_sorted = sorted([cid for cid in suit_cards if cid in self.excluded], key=rank_of)
@@ -459,15 +468,23 @@ class BridgeAppDialogs:
                 else:
                     north_display = focus_str
                 south_display = ''.join(RANKS[rank_of(c)] for c in south_sorted)
-                north_full.append(f"{SUITS[s]} {north_display}")
-                south_full.append(f"{SUITS[s]} {south_display}")
+                north_frames.append((s, north_display))
+                south_frames.append((s, south_display))
 
             ns_frame = ttk.Frame(frame)
             ns_frame.pack(fill='x', padx=4, pady=(2, 4))
-            ttk.Label(ns_frame, text="北家:", foreground='#006', font=('', 12)).grid(row=0, column=0, sticky='e')
-            ttk.Label(ns_frame, text='  '.join(north_full), font=('Consolas', 12)).grid(row=0, column=1, sticky='w')
-            ttk.Label(ns_frame, text="南家:", foreground='#a40', font=('', 12)).grid(row=1, column=0, sticky='e')
-            ttk.Label(ns_frame, text='  '.join(south_full), font=('Consolas', 12)).grid(row=1, column=1, sticky='w')
+            ttk.Label(ns_frame, text="北家:", foreground='#006', font=('', 12)).grid(row=0, column=0, sticky='e', padx=(0, 4))
+            for col, (s, disp) in enumerate(north_frames):
+                tk.Label(ns_frame, text=disp, fg=SUIT_COLORS[s],
+                         font=('Consolas', 16, 'bold')).grid(row=0, column=col * 2 + 1, sticky='w')
+                if col < 3:
+                    ttk.Label(ns_frame, text=' ').grid(row=0, column=col * 2 + 2)
+            ttk.Label(ns_frame, text="南家:", foreground='#a40', font=('', 12)).grid(row=1, column=0, sticky='e', padx=(0, 4))
+            for col, (s, disp) in enumerate(south_frames):
+                tk.Label(ns_frame, text=disp, fg=SUIT_COLORS[s],
+                         font=('Consolas', 16, 'bold')).grid(row=1, column=col * 2 + 1, sticky='w')
+                if col < 3:
+                    ttk.Label(ns_frame, text=' ').grid(row=1, column=col * 2 + 2)
 
             txt = tk.Text(frame, height=16, wrap='none', font=('Consolas', 12),
                           bg='#fafafa', relief='solid', bd=1,

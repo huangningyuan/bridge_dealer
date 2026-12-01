@@ -8,6 +8,7 @@ from bridge_auto import (
     cross_combine, compute_total_success_probability,
     aggregate_scenarios_by_mask, _pp_signature,
     build_tree_entries_for_json, deserialize_tree,
+    _make_default_play_pattern,
 )
 from bridge_cards import (
     SUITS, SUIT_COLORS, RANK_LABELS, HONOR_RANKS, TEN_RANK, card_id, suit_of, rank_of, hcp_of, format_suit_display,
@@ -673,7 +674,7 @@ class BridgeAppStep4:
                    command=_save).pack(side='right')
 
 
-    def _open_suit_dialog(self, suit_idx, shape_N, on_saved=None):
+    def _open_suit_dialog(self, suit_idx, shape_N, on_saved=None, target_mask=None):
         suit = suit_idx
         suit_len_N = shape_N[suit]
         if suit_len_N <= 0:
@@ -771,6 +772,16 @@ class BridgeAppStep4:
                 lead_in_p=compute_lead_in_probability(self.excluded, suit, suit_len_N),
                 fill_weight=fw, excluded_S=self.excluded, hit_mask=0,
             )]
+
+        if target_mask is not None and patterns and suit_groups:
+            filtered = [hp for hp in patterns
+                        if target_mask in mask_by_honor.get(hp.honor_set, set())]
+            if not filtered:
+                messagebox.showinfo("提示",
+                    f"mask={target_mask:0{len(self.groups or [])}b} 在 {SUITS[suit]} 花色没有匹配的聚焦大牌组合，窗口将显示全部")
+            else:
+                patterns = filtered
+                win.title(f"{SUITS[suit]} 花色打法配置 — 北 {suit_len_N} 张  mask={target_mask:0{len(self.groups or [])}b}")
 
         mine_in_suit = sorted(c for c in self.excluded if suit_of(c) == suit)
 
@@ -1288,6 +1299,18 @@ class BridgeAppStep4:
                         _hp_key=tuple(sorted(hp.honor_set)),
                     )
                     new_pps.append(pp)
+            hs_keys_with_top = set()
+            for pp in new_pps:
+                if pp.play_type == '大牌顶张' and pp.success_losers == 0:
+                    hs_keys_with_top.add(pp._hp_key)
+            for rd in row_data:
+                hp = rd['hp']
+                hs_key = tuple(sorted(hp.honor_set))
+                if hs_key in hs_keys_with_top:
+                    continue
+                default_pp = _make_default_play_pattern(hp)
+                default_pp.pattern_id = f"{SUITS[suit]}-default-{len(new_pps)}"
+                new_pps.append(default_pp)
             self.suit_play_patterns[suit] = new_pps
             self._mark_dirty()
             if on_saved:
