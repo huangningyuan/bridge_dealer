@@ -825,7 +825,7 @@ class BridgeAppDialogs:
             hint_lbl.config(text=f"注意: 成功判定 = 四花色合计赢墩 ≥ {tt} 且 四花色合计输墩 ≤ {tl}（赢墩撞车逻辑）")
 
         _refresh_contract_info()
-        self.auto_contract.trace_add('write', _refresh_contract_info)
+        _contract_trace = self.auto_contract.trace_add('write', _refresh_contract_info)
 
         suits_frame = ttk.LabelFrame(win, text="四花色打法配置（点击按钮编辑各花色）", padding=6)
         suits_frame.pack(fill='x', padx=8, pady=6)
@@ -854,16 +854,22 @@ class BridgeAppDialogs:
 
         refresh_status()
 
-        for w in (win,):
-            pass
-
         action = ttk.Frame(win, padding=8)
         action.pack(fill='x', side='bottom')
+
+        def _on_win_destroy(_ev=None):
+            try:
+                self.auto_contract.trace_remove('write', _contract_trace)
+            except Exception:
+                pass
+
+        win.bind('<Destroy>', _on_win_destroy)
         ttk.Button(action, text="⟳ 刷新状态", command=refresh_status).pack(side='right', padx=2)
         ttk.Button(action, text="▶ 交叉组合并计算成功率", width=28,
                    command=lambda: [self._run_auto_combination(shape_N, contract),
-                                    win.destroy()]).pack(side='right', padx=8)
-        ttk.Button(action, text="✕ 取消", width=8, command=win.destroy).pack(side='right')
+                                    _on_win_destroy(), win.destroy()]).pack(side='right', padx=8)
+        ttk.Button(action, text="✕ 取消", width=8,
+                   command=lambda: [_on_win_destroy(), win.destroy()]).pack(side='right')
 
     def _extract_suit_constraints(self, suit):
         must_have = set()
