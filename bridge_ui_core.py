@@ -492,8 +492,6 @@ class BridgeAppCore:
         ttk.Separator(row2, orient='vertical').pack(side='left', fill='y', padx=10)
         ttk.Button(row2, text="🔀 交叉分组", command=self._preview_cross).pack(side='left', padx=2)
         ttk.Separator(row2, orient='vertical').pack(side='left', fill='y', padx=10)
-        ttk.Button(row2, text="🎯 半自动成功率计算", command=self._open_auto_calc_dialog).pack(side='left', padx=2)
-        ttk.Separator(row2, orient='vertical').pack(side='left', fill='y', padx=6)
         ttk.Button(row2, text="📊 对手张数分布表", command=self._show_opponent_splits).pack(side='left', padx=2)
 
     def _add_group(self, expand_avoid=False):
