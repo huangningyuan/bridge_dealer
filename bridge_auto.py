@@ -678,14 +678,17 @@ def _cross_combine_direct(all_results, play_patterns_by_suit,
             cands = build_candidates_from_pps(hps, filtered_pps)
             mask_trees[mask].append((hps, cands, tot_w))
             root = build_optimal_decision_tree(cands, target_tricks, target_losers)
-            if root is None or root.get('is_leaf'):
-                continue
-            best_rate = root['node_rate']
             pp_by_suit = [None] * 4
-            node = root
-            while node and not node.get('is_leaf'):
-                pp_by_suit[node['suit']] = node['pp']['pp']
-                node = node.get('success_child') or node.get('fail_child')
+            if root is None:
+                continue
+            if root.get('is_leaf'):
+                best_rate = 0.0
+            else:
+                best_rate = root['node_rate']
+                node = root
+                while node and not node.get('is_leaf'):
+                    pp_by_suit[node['suit']] = node['pp']['pp']
+                    node = node.get('success_child') or node.get('fail_child')
             if any(p is None for p in pp_by_suit):
                 for s in range(4):
                     if pp_by_suit[s] is None and cands[s]:
@@ -707,14 +710,17 @@ def _build_scenarios(hps, active_pps, indices, base_weight,
         from bridge_dfs import build_candidates_from_pps, build_optimal_decision_tree
         cands = build_candidates_from_pps(hps, pps_per_suit)
         root = build_optimal_decision_tree(cands, target_tricks, target_losers)
-        if root is None or root.get('is_leaf'):
+        if root is None:
             return []
-        best_rate = root['node_rate']
         pp_by_suit = [None] * 4
-        node = root
-        while node and not node.get('is_leaf'):
-            pp_by_suit[node['suit']] = node['pp']['pp']
-            node = node.get('success_child') or node.get('fail_child')
+        if root.get('is_leaf'):
+            best_rate = 0.0
+        else:
+            best_rate = root['node_rate']
+            node = root
+            while node and not node.get('is_leaf'):
+                pp_by_suit[node['suit']] = node['pp']['pp']
+                node = node.get('success_child') or node.get('fail_child')
         if any(p is None for p in pp_by_suit):
             for s in range(4):
                 if pp_by_suit[s] is None and cands[s]:
