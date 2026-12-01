@@ -1136,8 +1136,22 @@ class BridgeAppCore:
         outer.columnconfigure(0, weight=0, minsize=300)
         outer.columnconfigure(1, weight=1, minsize=600)
 
+        top_bar = ttk.Frame(outer)
+        top_bar.grid(row=0, column=0, columnspan=2, sticky='we', pady=(0, 6))
+        ttk.Button(top_bar, text="🎯 半自动成功率计算",
+                   command=self._open_auto_calc_dialog).pack(side='left', padx=(0, 4))
+        ttk.Button(top_bar, text="🔁 生成最简式 (从左侧勾选)", width=24,
+                   command=self._step4_simplify_checked).pack(side='left', padx=4)
+        ttk.Button(top_bar, text="+ 添加空规则", width=12,
+                   command=self._add_merge_rule_row_and_render).pack(side='left', padx=4)
+        ttk.Button(top_bar, text="⟲ 刷新覆盖状态", width=14,
+                   command=self._step4_refresh).pack(side='left', padx=4)
+        self.step4_total_lbl = ttk.Label(top_bar, text="★ 加权总成功率 = 待计算",
+                                         font=("", 11, "bold"), foreground='#006')
+        self.step4_total_lbl.pack(side='left', padx=(16, 4))
+
         left_wrap = ttk.LabelFrame(outer, text="未覆盖原子事件 (可多选)", padding=4)
-        left_wrap.grid(row=0, column=0, sticky='nsew', padx=(0, 4))
+        left_wrap.grid(row=1, column=0, sticky='nsew', padx=(0, 4))
         left_canvas = tk.Canvas(left_wrap, highlightthickness=0, borderwidth=0)
         left_vsb = ttk.Scrollbar(left_wrap, orient='vertical', command=left_canvas.yview)
         left_canvas.configure(yscrollcommand=left_vsb.set)
@@ -1171,21 +1185,9 @@ class BridgeAppCore:
         self._step4_left_widgets = []
 
         right_wrap = ttk.LabelFrame(outer, text="合并规则 (表达式 + 成功率)", padding=4)
-        right_wrap.grid(row=0, column=1, sticky='nsew', padx=(4, 0))
+        right_wrap.grid(row=1, column=1, sticky='nsew', padx=(4, 0))
         self.step4_right = ttk.Frame(right_wrap)
         self.step4_right.pack(fill='both', expand=True)
-
-        bottom = ttk.Frame(outer)
-        bottom.grid(row=1, column=0, columnspan=2, sticky='we', pady=(6, 0))
-        ttk.Button(bottom, text="🔁 生成最简式 (从左侧勾选)", width=24,
-                   command=self._step4_simplify_checked).pack(side='left', padx=(0, 4))
-        ttk.Button(bottom, text="+ 添加空规则", width=12,
-                   command=self._add_merge_rule_row_and_render).pack(side='left', padx=4)
-        ttk.Button(bottom, text="⟲ 刷新覆盖状态", width=14,
-                   command=self._step4_refresh).pack(side='left', padx=4)
-        self.step4_total_lbl = ttk.Label(bottom, text="★ 加权总成功率 = 待计算",
-                                         font=("", 11, "bold"), foreground='#006')
-        self.step4_total_lbl.pack(side='left', padx=(16, 4))
 
 
     def _collect_inputs(self):

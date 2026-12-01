@@ -356,8 +356,7 @@ class BridgeAppDialogs:
             messagebox.showinfo("提示", "该 mask 没有可用的决策树数据")
             return
 
-        from bridge_dfs import build_optimal_decision_tree
-        from bridge_cards import card_text, SUITS, HONOR_RANKS, card_id, rank_of, suit_of
+        from bridge_cards import SUITS, rank_of, suit_of
 
         suit_focus_honors = [frozenset() for _ in range(4)]
         for g in (getattr(self, 'groups', None) or []):
