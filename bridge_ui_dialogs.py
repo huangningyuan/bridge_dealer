@@ -513,25 +513,27 @@ class BridgeAppDialogs:
                 else:
                     action_str = f"{SUITS[node['suit']]} (默认)"
 
-                succ_c = node.get('success_child') or {}
-                fail_c = node.get('fail_child')
+                raw_children = node.get('children')
+                if raw_children is None:
+                    succ = node.get('success_child') or {}
+                    fail = node.get('fail_child')
+                    raw_children = [succ]
+                    if fail is not None:
+                        raw_children.append(fail)
+                children = [c for c in raw_children if c is not None]
 
-                if fail_c is None:
-                    if succ_c.get('is_leaf'):
-                        arrow = '→ ✅' if succ_c.get('success') else '→ ❌'
-                    else:
-                        s = succ_c.get('suit', -1)
-                        arrow = f"→ {SUITS[s]}" if 0 <= s < 4 else '→ ?'
-                elif fail_c.get('is_leaf') and fail_c.get('success') is False:
-                    s = succ_c.get('suit', -1)
-                    arrow = f"→ {SUITS[s]}" if 0 <= s < 4 else '→ ?'
+                def _lbl(c):
+                    if c.get('is_leaf'):
+                        return '✅' if c.get('success') else '❌'
+                    s = c.get('suit', -1)
+                    return SUITS[s] if 0 <= s < 4 else '?'
+
+                if len(children) == 0:
+                    arrow = '→ —'
+                elif len(children) == 1:
+                    arrow = f"→ {_lbl(children[0])}"
                 else:
-                    def _lbl(c):
-                        if c.get('is_leaf'):
-                            return '✅' if c.get('success') else '❌'
-                        s = c.get('suit', -1)
-                        return SUITS[s] if 0 <= s < 4 else '?'
-                    arrow = f"→ {_lbl(succ_c)} / ↘ {_lbl(fail_c)}"
+                    arrow = ' / '.join(_lbl(c) for c in children)
 
                 line = (f"{indent}{depth+1:>4}\t{action_str}\t"
                         f"{node['prob']*100:.1f}%\t"
@@ -539,9 +541,8 @@ class BridgeAppDialogs:
                         f"{node['tricks_left']}/{node['losers_left']}\t"
                         f"{arrow}\n")
                 txt.insert('end', line)
-                add_lines(succ_c, depth + 1)
-                if fail_c is not None:
-                    add_lines(fail_c, depth + 1)
+                for c in children:
+                    add_lines(c, depth + 1)
 
             if root:
                 add_lines(root)

@@ -405,6 +405,7 @@ class PlayPattern:
         'cond_groups', 'group_expr',
         'success_tricks', 'success_losers',
         'fail_tricks', 'fail_losers',
+        'outcomes_spec',
         '_hp_key',
     )
 
@@ -416,6 +417,7 @@ class PlayPattern:
                  group_expr=None,
                  success_tricks=0, success_losers=13,
                  fail_tricks=0, fail_losers=13,
+                 outcomes_spec=None,
                  _hp_key=None):
         self.pattern_id = pattern_id
         self.play_type = play_type
@@ -434,7 +436,30 @@ class PlayPattern:
         self.success_losers = success_losers
         self.fail_tricks = fail_tricks
         self.fail_losers = fail_losers
+        if outcomes_spec is not None:
+            self.outcomes_spec = list(outcomes_spec)
+        else:
+            self.outcomes_spec = [
+                {'name': '好', 'tricks': success_tricks, 'losers': success_losers, 'prob_share': 1.0},
+                {'name': '差', 'tricks': fail_tricks, 'losers': fail_losers, 'prob_share': 0.0},
+            ]
         self._hp_key = _hp_key
+
+    def _build_outcomes(self, cond_w):
+        outcomes = []
+        total_share = sum(o.get('prob_share', 1.0) for o in self.outcomes_spec)
+        if total_share <= 0:
+            total_share = 1.0
+        for o in self.outcomes_spec:
+            share = o.get('prob_share', 1.0) / total_share
+            outcomes.append({
+                'prob': cond_w * share,
+                'tricks': o['tricks'],
+                'losers': o['losers'],
+            })
+        if outcomes:
+            outcomes[-1]['prob'] = max(0.0, 1.0 - sum(o['prob'] for o in outcomes[:-1]))
+        return outcomes
 
     def matches(self, hp, n_vars=None):
         if self.group_expr:
@@ -767,39 +792,84 @@ def serialize_tree(node):
     if node.get('is_leaf'):
         return ['L', bool(node.get('success', False))]
     pp = node.get('pp', {})
-    succ = serialize_tree(node.get('success_child'))
-    fail = serialize_tree(node.get('fail_child'))
+    outcomes = pp.get('outcomes', [])
+    if not outcomes:
+        st = pp.get('success_tricks', 0)
+        sl = pp.get('success_losers', 0)
+        ft = pp.get('fail_tricks', 0)
+        fl = pp.get('fail_losers', 0)
+        sp = pp.get('prob', 1.0)
+        outcomes = [
+            {'prob': sp, 'tricks': st, 'losers': sl},
+            {'prob': max(0.0, 1.0 - sp), 'tricks': ft, 'losers': fl},
+        ]
+    children = node.get('children') or [
+        node.get('success_child'), node.get('fail_child')
+    ]
+    children_arr = [serialize_tree(c) for c in children if c is not None]
     return ['N',
             node.get('suit', -1),
             node.get('cand_idx', -1),
             round(node.get('prob', 0.0), 6),
             round(node.get('node_rate', 0.0), 6),
-            pp.get('success_tricks', 0),
-            pp.get('success_losers', 0),
-            pp.get('fail_tricks', 0),
-            pp.get('fail_losers', 0),
+            [round(o['prob'], 6) for o in outcomes],
+            [o['tricks'] for o in outcomes],
+            [o['losers'] for o in outcomes],
             node.get('tricks_left', 0),
             node.get('losers_left', 0),
-            succ, fail]
+            children_arr]
 
 
 def deserialize_tree(arr):
-    """反向还原成 build_optimal_decision_tree 的 dict 格式。"""
+    """反向还原成 build_optimal_decision_tree 的 dict 格式，自动兼容新旧两种数组格式。"""
     if arr is None:
         return None
     if arr[0] == 'L':
         return {'is_leaf': True, 'success': arr[1],
                 'node_rate': 1.0 if arr[1] else 0.0}
-    (_tag, suit, ci, prob, nr, st, sl, ft, fl, tl, ll, succ_arr, fail_arr) = arr
+
+    if len(arr) >= 11 and isinstance(arr[5], list):
+        (_tag, suit, ci, prob, nr, op_arr, ot_arr, ol_arr, tl, ll, children_arr) = arr
+        outcomes = []
+        for i in range(len(op_arr)):
+            outcomes.append({
+                'prob': op_arr[i],
+                'tricks': ot_arr[i],
+                'losers': ol_arr[i],
+            })
+        pp_dict = {'outcomes': outcomes}
+        if outcomes:
+            pp_dict['prob'] = outcomes[0]['prob']
+            pp_dict['success_tricks'] = outcomes[0]['tricks']
+            pp_dict['success_losers'] = outcomes[0]['losers']
+        if len(outcomes) >= 2:
+            pp_dict['fail_tricks'] = outcomes[1]['tricks']
+            pp_dict['fail_losers'] = outcomes[1]['losers']
+        children = [deserialize_tree(c) for c in children_arr]
+    else:
+        (_tag, suit, ci, prob, nr, st, sl, ft, fl, tl, ll, succ_arr, fail_arr) = arr
+        pp_dict = {
+            'prob': prob,
+            'success_tricks': st, 'success_losers': sl,
+            'fail_tricks': ft, 'fail_losers': fl,
+            'outcomes': [
+                {'prob': prob, 'tricks': st, 'losers': sl},
+                {'prob': max(0.0, 1.0 - prob), 'tricks': ft, 'losers': fl},
+            ],
+        }
+        succ_node = deserialize_tree(succ_arr)
+        fail_node = deserialize_tree(fail_arr)
+        children = [c for c in (succ_node, fail_node) if c is not None]
+
     return {
         'suit': suit, 'cand_idx': ci,
-        'pp': {'success_tricks': st, 'success_losers': sl,
-               'fail_tricks': ft, 'fail_losers': fl},
+        'pp': pp_dict,
         'prob': prob, 'node_rate': nr,
         'tricks_left': tl, 'losers_left': ll,
         'is_leaf': False,
-        'success_child': deserialize_tree(succ_arr),
-        'fail_child': deserialize_tree(fail_arr),
+        'children': children,
+        'success_child': children[0] if children else None,
+        'fail_child': children[1] if len(children) >= 2 else None,
     }
 
 
@@ -859,9 +929,14 @@ def _pp_signature(pp):
         must_text = tuple(sorted(card_text(c) for c in cg.must_have))
         avoid_text = tuple(sorted(card_text(c) for c in cg.avoid))
         cg_sigs.append((cg.suit_len_min, cg.suit_len_max, must_text, avoid_text))
+    os_sig = tuple(
+        tuple(o.get(k) for k in ('name', 'tricks', 'losers', 'prob_share'))
+        for o in pp.outcomes_spec
+    )
     return (pp.play_type, pp.lead_source,
             pp.success_tricks, pp.success_losers,
             pp.fail_tricks, pp.fail_losers,
+            os_sig,
             tuple(cg_sigs))
 
 

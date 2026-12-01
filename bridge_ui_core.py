@@ -1245,6 +1245,7 @@ class BridgeAppCore:
                     'success_losers': pp.success_losers,
                     'fail_tricks': pp.fail_tricks,
                     'fail_losers': pp.fail_losers,
+                    'outcomes_spec': pp.outcomes_spec,
                     '_hp_key': list(pp._hp_key) if pp._hp_key is not None else None,
                 })
             auto_data['suit_patterns'].append(sp_list)
@@ -1488,6 +1489,7 @@ class BridgeAppCore:
                     success_losers=sp.get('success_losers', 13),
                     fail_tricks=sp.get('fail_tricks', 0),
                     fail_losers=sp.get('fail_losers', 13),
+                    outcomes_spec=sp.get('outcomes_spec'),
                     _hp_key=pp_hp_key,
                 ))
 
