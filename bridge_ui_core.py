@@ -1267,6 +1267,7 @@ class BridgeAppCore:
             'merge_rules': merge_rules_data,
             'sample_rates': {str(k): v for k, v in self.sample_rates.items()},
             'auto': auto_data,
+            'auto_result': self._collect_auto_result_for_json(),
         }
 
     @staticmethod
@@ -1489,6 +1490,9 @@ class BridgeAppCore:
                     fail_losers=sp.get('fail_losers', 13),
                     _hp_key=pp_hp_key,
                 ))
+
+        ar_data = data.get('auto_result')
+        self._restore_auto_result_from_json(ar_data)
 
         self._refresh_group_buttons()
         self._update_shape_sum()

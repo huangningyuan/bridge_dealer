@@ -151,8 +151,17 @@ _run_auto_combination()
  │   HonorPattern.is_in_west_pool(cid) + card_in_west_prob(cid, west_hcp, outside_hcp)
  │       → 带 HCP 限制的条件概率（飞牌场景 HK 必不在 West）
  │
- ├── cross_combine(four_suit_patterns, play_patterns_by_suit, target_tricks, target_losers, n_vars_by_suit)
- │   → List[Scenario] 四花色交叉组合生成的场景列表
+ ├── cross_combine(four_suit_patterns, play_patterns_by_suit, target_tricks, target_losers, n_vars_by_suit, all_results, step3_groups, excluded_S, west_hcp_target)
+ │   → List[Scenario]
+ │   内部: _cross_combine_direct → honor_set 归并 → 匹配 pps（cross_check 过滤）
+ │        → bridge_dfs.build_candidates_from_pps 构造 DFS candidates
+ │        → bridge_dfs.expand_decision_tree 展开 DFS 决策树所有叶子
+ │        → 每个叶子（含累计概率 total_tricks total_losers success pps tuple）构造一个 Scenario
+ │
+ │   关键: 旧算法是对每花色 combo 枚举 16 种独立 success/fail branch_mask，
+ │        把各花色输墩直接加总——这是错误的（输墩是全局预算）。
+ │        DFS 决策树正确建模了顺序依赖：某花色失败消耗输墩后，
+ │        后续花色可能已经没有输墩空间了，或者可以选择放弃。
  │
  ├── compute_total_success_probability(scenarios) → 加权总成功率
  │

@@ -6,12 +6,19 @@
 bridge_cards.py      ← 底层：牌张编码、HCP、花色文本、枚举、原子事件计算
 bridge_logic.py      ← 逻辑：LogicExprParser + Quine-McCluskey 质蕴含化简
 bridge_dist.py       ← 概率：双边花色分布硬编码表 + 安全公式求值器
-bridge_probability.py ← UI：BridgeApp 主类（Tkinter），聚合上面三个模块
-test_engine.py       ← 单元测试（cards / logic / dist 纯函数部分）
+bridge_dfs.py        ← 算法：DFS 决策树构建 + 剪枝 + 最优决策树回溯
+bridge_auto.py       ← 自动分析：打法匹配、候选构造、cross_combine 入口
+bridge_ui_config.py  ← UI 共享常量：HANDS_DIR, CONTRACT_NAMES, 默认打法类型
+bridge_ui_core.py    ← UI Mixin：BridgeAppCore — Step0-3 构建、持久化、计算管线
+bridge_ui_step4.py   ← UI Mixin：BridgeAppStep4 — Step4 合并规则、自动分析入口、花色/打法配置
+bridge_ui_dialogs.py ← UI Mixin：BridgeAppDialogs — 所有弹窗：样例、决策树、计算器、对手分布
+bridge_probability.py ← UI 薄壳：class BridgeApp(Core, Step4, Dialogs): pass
+test_engine.py       ← 单元测试（cards / logic / dist / dfs 纯函数部分）
 build_exe.py         ← PyInstaller 打包脚本
 hands/
-  default.json       ← 自动保存（每 600ms 防抖）
+  default.json       ← 自动保存（每 600ms 防抖），含 auto_result 决策树缓存
   *.json             ← 用户手动保存/加载
+  play_types.json    ← 用户自定义打法类型
 ```
 
 ### 依赖方向（严格单向，不能反过来）
@@ -23,7 +30,15 @@ bridge_logic    （依赖 cards 的 enumerate_all；只用 itertools）
    ↑
 bridge_dist     （独立；只用 math + bridge_cards 的 card_text / _suit_counts）
    ↑
-bridge_probability  （UI 层，import 上面三个）
+bridge_dfs      （独立纯函数，只用 math；不依赖任何上层）
+   ↑
+bridge_auto     （依赖 cards + dist + dfs；不依赖 UI）
+   ↑
+bridge_ui_config  （依赖 cards 常量；不依赖其他 UI）
+   ↑
+bridge_ui_core / step4 / dialogs  （import 上面所有）
+   ↑
+bridge_probability  （薄壳聚合三个 mixin）
 ```
 
 ## 2. 各模块 API
@@ -69,25 +84,63 @@ bridge_probability  （UI 层，import 上面三个）
 | 7 | 3-4 / 4-3 | 62.17% |
 | 5 | 2-3 / 3-2 | 67.83% |
 
-### bridge_probability.py（BridgeApp）
+### bridge_dfs.py — DFS 决策树算法
+
+| 函数 | 作用 |
+|---|---|
+| `dfs_success_probability(candidates_per_suit, target_tricks, target_losers)` | 带剪枝的 DFS 主函数，返回 `(best_rate, strategy_path)` |
+| `expand_decision_tree(candidates_per_suit, target_tricks, target_losers)` | 展开所有叶子，返回 List[dict] 含 `prob/total_tricks/total_losers/success/pps` |
+| `build_optimal_decision_tree(candidates_per_suit, target_tricks, target_losers)` | 从 DFS memo 回溯完整最优决策树节点结构 |
+| `build_candidates_from_pps(hps, all_matched_pps_per_suit)` | 从 HonorPattern + PlayPattern 构造 DFS candidates |
+| `serialize_tree(node)` / `deserialize_tree(arr)` | 决策树紧凑序列化/反序列化（数组格式 `['N', suit, cand_idx, prob, node_rate, st, sl, ft, fl, tl, ll, succ, fail]`） |
+| `_pareto_frontier(points)` | (tricks, losers) 点集筛 Pareto 前沿 |
+| `_minkowski_sum(frontiers)` | 多 Pareto 前沿 Minkowski 和 |
+
+### bridge_auto.py — 自动分析与 cross_combine
+
+| 函数 | 作用 |
+|---|---|
+| `parse_contract(name)` | `"4♥"` → `(4, 1, True)` |
+| `joint_hcp_probability(must_west, must_east, free_cards, west_hcp, east_hcp, outside_hcp)` | West/East HCP 约束下联合概率估计 |
+| `cross_combine(all_results, play_patterns_by_suit, target_tricks, target_losers, step3_groups, excluded_S, west_hcp_target)` | 自动分析入口 |
+| `_cross_combine_direct(...)` | 有 all_results 时走 direct 路径，调 DFS |
+| `aggregate_scenarios_by_mask(scenarios)` | 用 `_pp_signature` 作 key 归并，返回 `{mask: {rate, best_rate, best_pps, mask_w, dfs_succ, dfs_total}}` |
+| `build_tree_entries_for_json(mask_trees, T, L)` | 从内存 mask_trees 生成 JSON 可序列化条目 |
+
+### bridge_probability.py（BridgeApp 薄壳 + Mixin 归属）
+
+BridgeApp 已拆分为三个 mixin + 一个薄壳，IDE 静态分析跨 mixin 方法时会报"未解析引用"，但 Python MRO 运行时正确合并。
+
+| Mixin 文件 | 类名 | 方法数 | 职责 |
+|---|---|---|---|
+| `bridge_ui_core.py` | `BridgeAppCore` | ~51 | Step0-3 构建、持久化、计算管线 |
+| `bridge_ui_step4.py` | `BridgeAppStep4` | ~21 | Step4 合并规则、自动分析入口、花色/打法配置 |
+| `bridge_ui_dialogs.py` | `BridgeAppDialogs` | ~11 | 所有弹窗：样例、决策树、计算器、对手分布 |
+| `bridge_probability.py` | `BridgeApp(Core, Step4, Dialogs)` | — | 薄壳聚合 + re-export 底层模块 |
 
 | 职责 | 方法 |
 |---|---|
-| UI 构建 | `_make_collapsible`（统一折叠容器），`_build_excluded / _build_constraints / _build_groups / _build_actions / _build_step4_rate` |
-| 数据采集 | `_collect_inputs`（序列化全部状态→JSON），`_restore_inputs`（反序列化），`_collect_groups`（收集关心大牌组） |
+| UI 构建 | `_make_collapsible`，`_build_excluded / _build_constraints / _build_groups / _build_actions / _build_step4_rate` |
+| 数据采集 | `_collect_inputs`（含 auto_result），`_restore_inputs`（调用 `_restore_auto_result_from_json`），`_collect_groups` |
 | 计算 | `_validate_all` → `_run_enumeration` → `compute_masked_weights` → `compute_atomic_table` |
-| Step4 交互 | `_render_step4`, `_step4_refresh`, `_add_merge_rule_row`, `_delete_merge_rule`, `_step4_simplify_checked`, `_recalc_total`, `_validate_merge_rules`, **`_write_mask_rate_into_rule`** |
-| 样例弹窗 | `_render_samples`, `_show_samples(mask)`, `_show_group_samples`, `_show_samples_from_masks` |
-| 分布表弹窗 | `_show_opponent_splits`（复用 `_OPP_SPLIT_TABLE`） |
-| 自动保存 | `_bind_auto_save`, `_mark_dirty`, `_auto_save`（600ms 防抖写 default.json） |
+| Step4 交互 | `_render_step4`, `_step4_refresh`, `_add_merge_rule_row`, `_delete_merge_rule`, `_step4_simplify_checked`, `_recalc_total`, `_validate_merge_rules`, `_write_mask_rate_into_rule` |
+| 自动分析 | `_run_auto_combination` → `cross_combine` → `aggregate_scenarios_by_mask` → `scenarios_to_step4_groups` |
+| 样例弹窗 | `_render_samples`, `_show_samples`, `_show_group_samples`, `_show_samples_from_masks` |
+| 决策树弹窗 | `_show_dfs_detail(mask)` — 弹出最优决策树（缩进树状结构，南北家完整牌型） |
+| 分布表弹窗 | `_show_opponent_splits` |
+| 自动保存 | `_bind_auto_save`, `_mark_dirty`, `_auto_save`（600ms 防抖写 default.json，含 auto_result） |
+| 持久化 | `_collect_auto_result_for_json()` → 导出 auto_result；`_restore_auto_result_from_json(data)` → 恢复 |
 
 **关键状态**：
 
 | 属性 | 类型 | 说明 |
 |---|---|---|
 | `merge_rules` | `list[dict]` | 右栏每条规则：`{expr_var: StringVar, rate_var: StringVar}` |
-| `sample_rates` | `dict[int, dict[str, str]]` | **样例成功率持久化**：`mask → {cards_key: rate_str}`，cards_key = `','.join(sorted(card_text(c) for c in cards_fs))` |
-| `mask_samples` | `dict[int, list[tuple[frozenset, int]]]` | 每次枚举结果缓存：`mask → [(cards_fs, weight)]` |
+| `sample_rates` | `dict[int, dict[str, str]]` | 样例成功率持久化：`mask → {cards_key: rate_str}` |
+| `mask_samples` | `dict[int, list[tuple[frozenset, int]]]` | 枚举结果缓存：`mask → [(cards_fs, weight)]` |
+| `_auto_mask_trees` | `dict[int, list[dict]]` | **决策树缓存**：`mask → [{north_hs, north_sl, weight, tree}]`，`tree` 是 `serialize_tree` 后的数组 |
+| `_auto_mask_rates` | `dict[int, dict]` | mask 级成功率：`mask → {rate, best_rate, mask_w}` |
+| `_auto_scenarios` | `list` | 自动分析的 Scenario 列表（用于 UI 判断"是否已运行过自动分析"） |
 
 ## 3. Step4 样例弹窗数据流
 

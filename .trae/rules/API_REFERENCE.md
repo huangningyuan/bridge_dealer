@@ -388,13 +388,105 @@ HonorPattern(
 
 | 函数 | 作用 |
 |---|---|
-| `_cross_combine_direct(all_results, play_patterns_by_suit, target_tricks, target_losers, step3_groups, excluded_S, west_hcp_target)` | 把 enumerate_all 结果直接按 `step3_groups` 归并 honor_set → 构造四花色 hps → 匹配 pps → 选最佳打法组合 → 对所有 16 种成功/失败分支算加权成功率 |
+| `_cross_combine_direct(all_results, play_patterns_by_suit, target_tricks, target_losers, step3_groups, excluded_S, west_hcp_target)` | 把 enumerate_all 结果按 `step3_groups` 归并 honor_set → 构造四花色 hps → 匹配 pps（含 cross_check 过滤）→ 调 `bridge_dfs.expand_decision_tree` 展开 DFS 决策树 → 每个叶子一个 Scenario |
+| `_build_scenarios(hps, active_pps, indices, base_weight, target_tricks, target_losers)` | 非 direct 路径的对应函数，同样走 `bridge_dfs.expand_decision_tree` |
 | `_make_default_play_pattern(hp)` | 匹配不到任何用户配置 pp 时的 fallback：根据北家持有的顶大牌数算默认 tricks，success_losers=0, fail_losers=0 |
-| `cross_combine(...)` | 旧版入口（无 all_results 时走枚举器路线） |
+| `cross_combine(...)` | 入口函数，有 all_results 走 direct 路径，否则走枚举器路线 |
 | `compute_total_success_probability(scenarios)` | 加权总成功率 |
 | `aggregate_scenarios_by_mask(scenarios)` | 用 `_pp_signature(pp)` 作分组 key，相同打法不同大牌分布自动归并 |
 | `_pp_signature(pp)` | 生成打法唯一签名：`(play_type, success_tricks, success_losers, fail_tricks, fail_losers, cond_groups元组)` |
 | `scenarios_to_step4_groups(scenarios, target_tricks, target_losers)` | 把自动分析结果转成 Step4 可识别的合并规则数据 |
+
+---
+
+## bridge_dfs.py（DFS 决策树算法，2024-12-01 替换旧 branch_mask 枚举）
+
+### 背景
+
+旧算法对每个 combo（每花色选一个候选打法）枚举 16 种独立成功/失败 branch_mask，把各花色 success_losers / fail_losers 直接加总。这是错误的——输墩是**全局预算**，某花色打法失败消耗预算后，后续花色就没有机会执行打法了。DFS 决策树正确建模了这种顺序依赖。
+
+### 核心函数
+
+| 函数 | 作用 |
+|---|---|
+| `dfs_success_probability(candidates_per_suit, target_tricks, target_losers)` | 带剪枝的 DFS 主函数，返回 `(best_rate, strategy_path)`。用 dp(losers_left, tricks_left) 记忆化，剩余花色 Minkowski 和做剪枝 |
+| `expand_decision_tree(candidates_per_suit, target_tricks, target_losers)` | 展开决策树**所有叶子**（成功+失败），返回 List[dict]。每个叶子包含 `prob`（累计概率）、`total_tricks`、`total_losers`、`success`、`pps`（4 个 PlayPattern tuple）。供 `_cross_combine_direct` 构造 Scenario 列表 |
+| `enumerate_decision_tree(candidates_per_suit, target_tricks, target_losers)` | 完整决策树枚举（验证用），返回所有成功路径及其 rate |
+| `build_candidates_from_pps(hps, all_matched_pps_per_suit)` | 桥接函数：从 HonorPattern + PlayPattern 构造 DFS candidates。每个候选 dict 含 `pp`、`success_tricks/Losers`、`fail_tricks/Losers`、`prob`（来自 `pp.adjusted_weight_factor`） |
+| `dfs_vs_old_rate(candidates_per_suit, target_tricks, target_losers)` | 对比工具，同时跑 DFS 和旧 branch_mask 算法，返回 `(dfs_rate, old_rate)` |
+
+### 辅助函数
+
+| 函数 | 作用 |
+|---|---|
+| `_pareto_frontier(points)` | 从 (tricks, losers) 点集里筛出 Pareto 前沿——赢墩更高且输墩不更多才算"支配" |
+| `_minkowski_sum(frontiers)` | 多个 Pareto 前沿的 Minkowski 和，用于预计算剩余花色联合边界 |
+| `_precompute_remaining_frontiers(candidates_per_suit)` | 对所有 2^4 个 done_mask 预计算剩余花色的 Minkowski 和边界 |
+
+### DFS 剪枝策略
+
+1. **根节点**：检查剩余花色 Minkowski 和是否存在 `T ≥ target_tricks 且 L ≤ target_losers`，不存在直接返回 0
+2. **深层节点**：`losers_left < 0` 直接返回 0（预算已耗尽）
+3. **深层节点**：剩余花色 Minkowski 和无法达标，返回 0
+4. **DP 记忆化**：`lru_cache` 缓存 `(done_mask, losers_left, tricks_left)` 的最优率
+
+### DFS 为什么比旧算法优？
+
+旧算法把四个花色当成**独立事件**，对固定 combo 枚举 16 种成功/失败组合后独立算概率。但：
+
+1. **输墩是全局预算**：某花色失败消耗输墩后，后续花色可能已经没有输墩空间了——旧算法不管这个
+2. **不同花色选不同候选**：最优策略需要在不同路径上选不同候选（如先飞 A 成功了再考虑 B，失败了就放弃 B）——旧算法固定 combo 后所有 branch_mask 都用同一套候选
+3. **独立成功/失败假设不成立**：例如 TEST1 场景（两飞牌竞争 1 个输墩预算），旧算法算出 0%，DFS 正确算出 50%
+
+### 候选打法的 `prob` 字段
+
+每个候选打法的 `prob`（成功概率）在 `build_candidates_from_pps` 里通过 `pp.adjusted_weight_factor(hp, hps_all=hps)` 计算。这已经包含：
+- `lead_source` 系数（被首攻时 × `hp.lead_in_p`）
+- `CondGroup.weight_factor`（含 HCP 约束、西家长度约束、joint_hcp_probability 联合概率）
+
+### 两层概率模型：dfs_prob vs base_weight
+
+Scenario 现在显式拆分两个概率量，语义完全不同，绝不能混用：
+
+| 字段 | 来源 | 含义 | 使用范围 |
+|---|---|---|---|
+| `dfs_prob` | `expand_decision_tree` 返回的 leaf `prob` | DFS 决策树路径概率（该叶子在当前 HonorPattern 下的条件概率） | 仅用于**同 mask 内**的成功率计算 |
+| `base_weight` | HonorPattern 的 `fill_weight` = C(available, needed) | 北家持牌组合在所有满足约束的北家手牌中的分布权重 | 仅用于**跨 mask 最终加权** |
+| `weight` (property) | `dfs_prob × base_weight` | 组合权重，保持向后兼容 | `compute_total_success_probability`、`scenarios_to_step4_groups` |
+
+**关键约束：**
+
+1. **同一 HonorPattern** 的所有 Scenario 共享同一个 `base_weight`，`aggregate_scenarios_by_mask` 内的 `rate = Σ(dfs_prob 成功) / Σ(dfs_prob 全部) × 100` 不会混入 base_weight——这是**纯条件概率**
+2. **base_weight 只生效一次**：在最终跨 mask 加权平均 `overall_rate = Σ(mask_w[i] × mask_rate[i]) / Σ(mask_w[i])` 中
+3. 同 mask 内如果有多个 HonorPattern（北家非聚焦大牌不同），它们的 `dfs_prob` 已经各自归一化，base_weight 差异只反映在该 mask 对 overall_rate 的贡献上
+
+**`aggregate_scenarios_by_mask` 返回字段（2024-12-01 更新）：**
+
+| 字段 | 含义 |
+|---|---|
+| `rate` | 该 mask 的 DFS 最优成功率（纯条件概率，不含 base_weight） |
+| `best_rate` | 该 mask 下最优打法组合的成功率 |
+| `best_pps` | 最优打法组合的 4 个 PlayPattern |
+| `mask_w` | 该 mask 的 base_weight 之和，用于跨 mask 加权 |
+| `dfs_succ` / `dfs_total` | 纯 dfs_prob 的成功和/总和 |
+
+### Scenario 类（2024-12-01 更新）
+
+```python
+Scenario(
+    patterns,          # List[HonorPattern] — 四花色 HonorPattern
+    play_patterns,     # Tuple[PlayPattern] — 该叶子路径上每花色选的候选
+    dfs_prob,          # float — 该叶子的 DFS 路径概率
+    base_weight=1.0,   # float — 北家持牌 fill_weight
+)
+
+# 属性：
+sc.weight            # property = dfs_prob × base_weight（向后兼容）
+sc.success           # bool
+sc.total_tricks_s    # int — 该叶子总赢墩
+sc.total_losers_s    # int — 该叶子总输墩
+sc.hit_mask          # int — Step3 mask
+```
 
 ### 2024-11-30 修复的关键 Bug
 

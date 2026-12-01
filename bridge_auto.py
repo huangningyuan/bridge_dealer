@@ -477,14 +477,16 @@ def _honor_labels(patterns):
 
 
 class Scenario:
-    __slots__ = ('patterns', 'play_patterns', 'weight', 'label', 'success',
+    __slots__ = ('patterns', 'play_patterns', 'dfs_prob', 'base_weight',
+                 'label', 'success',
                  'total_tricks_s', 'total_losers_s',
                  'total_tricks_f', 'total_losers_f', 'hit_mask')
 
-    def __init__(self, patterns, play_patterns, weight):
+    def __init__(self, patterns, play_patterns, dfs_prob, base_weight=1.0):
         self.patterns = patterns
         self.play_patterns = play_patterns
-        self.weight = weight
+        self.dfs_prob = dfs_prob
+        self.base_weight = base_weight
         self.label = _honor_labels(patterns)
         self.success = False
         self.total_tricks_s = 0
@@ -492,6 +494,10 @@ class Scenario:
         self.total_tricks_f = 0
         self.total_losers_f = 0
         self.hit_mask = 0
+
+    @property
+    def weight(self):
+        return self.dfs_prob * self.base_weight
 
 
 def _make_default_play_pattern(hp):
@@ -537,7 +543,7 @@ def cross_combine(four_suit_patterns, play_patterns_by_suit,
         hps = four_suit_patterns[s]
         pps = play_patterns_by_suit[s]
         if not hps:
-            return []
+            return [], {}
         filtered = []
         for hp in hps:
             hs_tuple = tuple(sorted(hp.honor_set))
@@ -594,7 +600,7 @@ def cross_combine(four_suit_patterns, play_patterns_by_suit,
             sc.hit_mask = resolved_mask
         all_scenarios.extend(scenarios_for_this)
 
-    return all_scenarios
+    return all_scenarios, {}
 
 
 def _cross_combine_direct(all_results, play_patterns_by_suit,
@@ -637,6 +643,7 @@ def _cross_combine_direct(all_results, play_patterns_by_suit,
         honor_weight[key] += w
 
     all_scenarios = []
+    mask_trees = defaultdict(list)
     for (mask, hs_tuple, sl_tuple), tot_w in honor_weight.items():
         hps = []
         for s in range(4):
@@ -661,130 +668,113 @@ def _cross_combine_direct(all_results, play_patterns_by_suit,
             matched = [pp for pp in play_patterns_by_suit[s] if pp._hp_key is not None and pp._hp_key == hs_tuple]
             if not matched:
                 matched = [_make_default_play_pattern(hps[s])]
-            filtered_pps.append(matched)
+            valid = [pp for pp in matched if pp.cross_check(hps)]
+            if not valid:
+                valid = [_make_default_play_pattern(hps[s])]
+            filtered_pps.append(valid)
 
-        pps_per_suit = filtered_pps
-        best_branches = None
-        best_rate = -1.0
-        best_sp_prod = -1.0
-        for combo in product(
-            *[range(len(pps)) for pps in pps_per_suit]
-        ):
-            for s in range(4):
-                pp = pps_per_suit[s][combo[s]]
-                if not pp.cross_check(hps): break
-            else:
-                sp_list = []; fp_list = []
-                tricks_s_list = []; losers_s_list = []
-                tricks_f_list = []; losers_f_list = []
-                for s in range(4):
-                    pp = pps_per_suit[s][combo[s]]
-                    hp = hps[s]
-                    sp = pp.adjusted_weight_factor(hp, hps_all=hps)
-                    fp = max(0.0, 1.0 - sp)
-                    sp_list.append(sp); fp_list.append(fp)
-                    tricks_s_list.append(pp.success_tricks)
-                    losers_s_list.append(pp.success_losers)
-                    tricks_f_list.append(pp.fail_tricks)
-                    losers_f_list.append(pp.fail_losers)
-
-                succ_w = 0.0; tot_branch_w = 0.0
-                branches = []
-                for branch_mask in range(1, 16):
-                    bw = float(tot_w); tt = 0; tl = 0
-                    for s in range(4):
-                        is_success = bool(branch_mask & (1 << s))
-                        if is_success:
-                            bw *= sp_list[s]
-                            tt += tricks_s_list[s]
-                            tl += losers_s_list[s]
-                        else:
-                            bw *= fp_list[s]
-                            tt += tricks_f_list[s]
-                            tl += losers_f_list[s]
-                    if bw <= 0: continue
-                    success = (tt >= target_tricks and tl <= target_losers)
-                    tot_branch_w += bw
-                    if success: succ_w += bw
-                    branches.append((
-                        bw, success, tt, tl,
-                        tuple(pps_per_suit[s][combo[s]] for s in range(4))
-                    ))
-                if tot_branch_w <= 0: continue
-                rate = succ_w / tot_branch_w
-
-                sp_prod = 1.0
-                for sp in sp_list:
-                    sp_prod *= sp
-                if rate > best_rate or (rate == best_rate and sp_prod > best_sp_prod):
-                    best_rate = rate
-                    best_sp_prod = sp_prod
-                    best_branches = branches
-
-        if best_branches is not None:
-            for bw, success, tt, tl, pps_used in best_branches:
-                sc = Scenario(hps, pps_used, bw)
-                sc.total_tricks_s = tt
-                sc.total_losers_s = tl
-                sc.success = success
+        try:
+            from bridge_dfs import build_candidates_from_pps, expand_decision_tree
+            cands = build_candidates_from_pps(hps, filtered_pps)
+            mask_trees[mask].append((hps, cands, tot_w))
+            leaves = expand_decision_tree(cands, target_tricks, target_losers)
+            for leaf in leaves:
+                sc = Scenario(hps, leaf['pps'], leaf['prob'], base_weight=tot_w)
+                sc.total_tricks_s = leaf['total_tricks']
+                sc.total_losers_s = leaf['total_losers']
+                sc.success = leaf['success']
                 sc.hit_mask = mask
                 all_scenarios.append(sc)
+        except Exception:
+            pass
 
-    return all_scenarios
+    return all_scenarios, dict(mask_trees)
 
 
 def _build_scenarios(hps, active_pps, indices, base_weight,
                      target_tricks, target_losers):
     pps_per_suit = [active_pps[s][indices[s]] for s in range(4)]
-    all_combos = list(product(*[range(len(pps)) for pps in pps_per_suit]))
-    scenarios = []
-    for combo in all_combos:
-        for s in range(4):
-            pp = pps_per_suit[s][combo[s]]
-            if not pp.cross_check(hps): break
-        else:
-            sp_list = []
-            fp_list = []
-            tricks_s_list = []
-            losers_s_list = []
-            tricks_f_list = []
-            losers_f_list = []
+    try:
+        from bridge_dfs import build_candidates_from_pps, expand_decision_tree
+        cands = build_candidates_from_pps(hps, pps_per_suit)
+        leaves = expand_decision_tree(cands, target_tricks, target_losers)
+        scenarios = []
+        for leaf in leaves:
+            sc = Scenario(hps, leaf['pps'], leaf['prob'], base_weight=base_weight)
+            sc.total_tricks_s = leaf['total_tricks']
+            sc.total_losers_s = leaf['total_losers']
+            sc.success = leaf['success']
+            scenarios.append(sc)
+        return scenarios
+    except Exception:
+        return []
+
+
+def serialize_tree(node):
+    """把 build_optimal_decision_tree 返回的树压缩成紧凑 JSON 数组。"""
+    if node is None:
+        return None
+    if node.get('is_leaf'):
+        return ['L', bool(node.get('success', False))]
+    pp = node.get('pp', {})
+    succ = serialize_tree(node.get('success_child'))
+    fail = serialize_tree(node.get('fail_child'))
+    return ['N',
+            node.get('suit', -1),
+            node.get('cand_idx', -1),
+            round(node.get('prob', 0.0), 6),
+            round(node.get('node_rate', 0.0), 6),
+            pp.get('success_tricks', 0),
+            pp.get('success_losers', 0),
+            pp.get('fail_tricks', 0),
+            pp.get('fail_losers', 0),
+            node.get('tricks_left', 0),
+            node.get('losers_left', 0),
+            succ, fail]
+
+
+def deserialize_tree(arr):
+    """反向还原成 build_optimal_decision_tree 的 dict 格式。"""
+    if arr is None:
+        return None
+    if arr[0] == 'L':
+        return {'is_leaf': True, 'success': arr[1],
+                'node_rate': 1.0 if arr[1] else 0.0}
+    (_tag, suit, ci, prob, nr, st, sl, ft, fl, tl, ll, succ_arr, fail_arr) = arr
+    return {
+        'suit': suit, 'cand_idx': ci,
+        'pp': {'success_tricks': st, 'success_losers': sl,
+               'fail_tricks': ft, 'fail_losers': fl},
+        'prob': prob, 'node_rate': nr,
+        'tricks_left': tl, 'losers_left': ll,
+        'is_leaf': False,
+        'success_child': deserialize_tree(succ_arr),
+        'fail_child': deserialize_tree(fail_arr),
+    }
+
+
+def build_tree_entries_for_json(mask_trees, target_tricks, target_losers):
+    """从 mask_trees[(hps, cands, tot_w)] 构建可保存的树条目。"""
+    from bridge_cards import card_text
+    from bridge_dfs import build_optimal_decision_tree
+    result = {}
+    for mask, entries in mask_trees.items():
+        mask_entries = []
+        for hps, cands, tot_w in entries:
+            root = build_optimal_decision_tree(cands, target_tricks, target_losers)
+            hs_list = []
+            sl_list = []
             for s in range(4):
-                pp = pps_per_suit[s][combo[s]]
-                hp = hps[s]
-                sp = pp.adjusted_weight_factor(hp, hps_all=hps)
-                fp = max(0.0, 1.0 - sp)
-                sp_list.append(sp)
-                fp_list.append(fp)
-                tricks_s_list.append(pp.success_tricks)
-                losers_s_list.append(pp.success_losers)
-                tricks_f_list.append(pp.fail_tricks)
-                losers_f_list.append(pp.fail_losers)
-            for branch_mask in range(16):
-                branch_w = base_weight
-                total_tricks = 0
-                total_losers = 0
-                for s in range(4):
-                    is_success = bool(branch_mask & (1 << s))
-                    if is_success:
-                        branch_w *= sp_list[s]
-                        total_tricks += tricks_s_list[s]
-                        total_losers += losers_s_list[s]
-                    else:
-                        branch_w *= fp_list[s]
-                        total_tricks += tricks_f_list[s]
-                        total_losers += losers_f_list[s]
-                if branch_w <= 0:
-                    continue
-                pps_used = tuple(pps_per_suit[s][combo[s]] for s in range(4))
-                sc = Scenario(hps, pps_used, branch_w)
-                sc.total_tricks_s = total_tricks
-                sc.total_losers_s = total_losers
-                sc.total_tricks_f = 0
-                sc.total_losers_f = 0
-                sc.success = (total_tricks >= target_tricks and total_losers <= target_losers)
-                scenarios.append(sc)
-    return scenarios
+                hs_list.append(sorted(hps[s].honor_set))
+                sl_list.append(hps[s].suit_len_N)
+            mask_entries.append({
+                'north_hs': hs_list,
+                'north_sl': sl_list,
+                'weight': int(tot_w),
+                'tree': serialize_tree(root) if root else None,
+            })
+        result[mask] = mask_entries
+    return result
 
 
 def compute_total_success_probability(scenarios):
@@ -829,37 +819,49 @@ def _pp_signature(pp):
 
 
 def aggregate_scenarios_by_mask(scenarios):
-    mask_data = {}
+    hp_base_weights = {}
+    mask_dfs_succ = {}
+    mask_dfs_total = {}
+    mask_pp_groups = {}
+
     for sc in scenarios:
         m = sc.hit_mask
-        d = mask_data.setdefault(m, {})
+        hp_key = tuple(tuple(sorted(hp.honor_set)) for hp in sc.patterns)
+        hp_base_weights[(m, hp_key)] = sc.base_weight
+        mask_dfs_succ[m] = mask_dfs_succ.get(m, 0.0) + (sc.dfs_prob if sc.success else 0.0)
+        mask_dfs_total[m] = mask_dfs_total.get(m, 0.0) + sc.dfs_prob
+
         pp_sigs = tuple(_pp_signature(pp) for pp in sc.play_patterns)
-        g = d.setdefault(pp_sigs, {'w_succ': 0.0, 'w_total': 0.0, 'pps': sc.play_patterns})
-        g['w_total'] += sc.weight
+        g = mask_pp_groups.setdefault(m, {}).setdefault(pp_sigs, {
+            'dfs_succ': 0.0, 'dfs_total': 0.0, 'pps': sc.play_patterns,
+        })
+        g['dfs_total'] += sc.dfs_prob
         if sc.success:
-            g['w_succ'] += sc.weight
+            g['dfs_succ'] += sc.dfs_prob
+
+    mask_w = {}
+    for (m, hp_key), bw in hp_base_weights.items():
+        mask_w[m] = mask_w.get(m, 0.0) + bw
+
     result = []
-    for m, groups in mask_data.items():
+    for m in mask_dfs_total:
+        dfs_rate = (mask_dfs_succ[m] / mask_dfs_total[m] * 100.0
+                    if mask_dfs_total[m] > 0 else 0.0)
+
         best = None
-        for pp_sigs, g in groups.items():
-            if g['w_total'] > 0:
-                rate = g['w_succ'] / g['w_total'] * 100.0
-            else:
-                rate = 0.0
-            if best is None or rate > best['rate']:
-                best = {'rate': rate, 'pp_sigs': pp_sigs, 'pps': g['pps'],
-                        'w_succ': g['w_succ'], 'w_total': g['w_total']}
-        all_w_succ = sum(g['w_succ'] for g in groups.values())
-        all_w_total = sum(g['w_total'] for g in groups.values())
-        overall_rate = all_w_succ / all_w_total * 100.0 if all_w_total > 0 else 0.0
+        for pp_sigs, g in mask_pp_groups.get(m, {}).items():
+            gr = g['dfs_succ'] / g['dfs_total'] * 100.0 if g['dfs_total'] > 0 else 0.0
+            if best is None or gr > best['rate']:
+                best = {'rate': gr, 'pp_sigs': pp_sigs, 'pps': g['pps']}
+
         result.append({
             'mask': m,
-            'rate': overall_rate,
-            'best_rate': best['rate'],
-            'best_pp_sigs': best['pp_sigs'],
-            'best_pps': best['pps'],
-            'w_succ': all_w_succ,
-            'w_total': all_w_total,
+            'rate': dfs_rate,
+            'best_rate': best['rate'] if best else dfs_rate,
+            'best_pps': best['pps'] if best else None,
+            'mask_w': mask_w.get(m, 0.0),
+            'dfs_succ': mask_dfs_succ[m],
+            'dfs_total': mask_dfs_total[m],
         })
     result.sort(key=lambda x: x['mask'])
     return result

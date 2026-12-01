@@ -146,7 +146,14 @@ class BridgeAppDialogs:
                 ckey_hit = ','.join(sorted(card_text(c) for c in key_cards))
                 default_rate = saved_map.get(ckey_full)
                 if default_rate is None:
-                    default_rate = saved_map.get(ckey_hit, '100')
+                    default_rate = saved_map.get(ckey_hit)
+                if default_rate is None and mask_for_step4 is not None:
+                    dfs_rates = getattr(self, '_auto_mask_rates', None) or {}
+                    dfs_r = dfs_rates.get(mask_for_step4, {}).get('rate')
+                    if dfs_r is not None:
+                        default_rate = f"{dfs_r:.2f}"
+                if default_rate is None:
+                    default_rate = '100'
                 rv = tk.StringVar(value=default_rate)
                 rate_vars.append((rv, cards_fs))
                 e = ttk.Entry(row_f, textvariable=rv, width=8)
@@ -321,37 +328,189 @@ class BridgeAppDialogs:
             ttk.Button(row_f, text="✓ 计算加权平均并写入右侧",
                        command=calc_and_write).grid(row=btns_row, column=6, columnspan=2, sticky='e', padx=8, pady=(12, 0))
 
-        if play_patterns:
-            play_frame = ttk.LabelFrame(row_f, text="打法", padding=8)
-            play_frame.grid(row=btns_row + (1 if show_rate_cols else 0), column=0,
-                            columnspan=5 + extra_cols, sticky='we', pady=(10, 4))
-            pf_cols = 5
-            for ci, h in enumerate(["花色", "打法", "赢墩/输墩(成)", "赢墩/输墩(败)", "条件"]):
-                ttk.Label(play_frame, text=h, font=("", 10, "bold")).grid(row=0, column=ci, padx=8, sticky='w')
-            for si, pp in enumerate(play_patterns):
-                r = 1 + si
-                tk.Label(play_frame, text=SUITS[si], fg=SUIT_COLORS[si],
-                         font=("", 11, "bold")).grid(row=r, column=0, padx=8, sticky='w')
-                ttk.Label(play_frame, text=pp.play_type).grid(row=r, column=1, padx=8, sticky='w')
-                ttk.Label(play_frame, text=f"{pp.success_tricks}/{pp.success_losers}").grid(row=r, column=2, padx=8, sticky='w')
-                ttk.Label(play_frame, text=f"{pp.fail_tricks}/{pp.fail_losers}").grid(row=r, column=3, padx=8, sticky='w')
-                cg_parts = []
-                for cg in pp.cond_groups:
-                    parts = []
-                    if cg.suit_len_min or cg.suit_len_max is not None:
-                        mx = cg.suit_len_max if cg.suit_len_max is not None else '+'
-                        parts.append(f"张数{cg.suit_len_min or 0}~{mx}")
-                    if cg.must_have:
-                        parts.append("必须:" + "".join(card_text(c) for c in sorted(cg.must_have)))
-                    if cg.avoid:
-                        parts.append("避免:" + "".join(card_text(c) for c in sorted(cg.avoid)))
-                    cg_parts.append("  ".join(parts))
-                cg_text = "\n".join(cg_parts) if cg_parts else "(无)"
-                ttk.Label(play_frame, text=cg_text, foreground='#555').grid(row=r, column=4, padx=8, sticky='w')
+        final_btns_row = btns_row + (1 if show_rate_cols else 0)
+
+        if mask_for_step4 is not None and getattr(self, '_auto_scenarios', None) is not None:
+            _rates = getattr(self, '_auto_mask_rates', {}) or {}
+            dfs_rate = _rates.get(mask_for_step4, {}).get('rate', 0)
+            ttk.Label(row_f, text=f"最优成功率: {dfs_rate:.2f}%",
+                      font=("", 11, "bold"), foreground='#064').grid(
+                row=final_btns_row, column=0, padx=8, sticky='w')
+            ttk.Button(row_f, text="🔬 查看打法",
+                       command=lambda m=mask_for_step4: self._show_dfs_detail(m)).grid(
+                row=final_btns_row, column=1, columnspan=3, sticky='w', padx=8)
 
         ttk.Button(row_f, text="关闭", command=win.destroy).grid(
-            row=btns_row + (1 if show_rate_cols else 0) + (1 if play_patterns else 0),
-            column=0, columnspan=5 + extra_cols, pady=8)
+            row=final_btns_row,
+            column=0 if mask_for_step4 is None else 5 + extra_cols,
+            columnspan=5 + extra_cols, pady=8)
+
+
+    def _show_dfs_detail(self, mask):
+        """弹出最优决策树窗口"""
+        if getattr(self, '_auto_mask_trees', None) is None:
+            messagebox.showinfo("提示", "请先运行自动分析")
+            return
+
+        mask_rates = getattr(self, '_auto_mask_rates', {}) or {}
+        mask_mr = mask_rates.get(mask, {})
+        overall_rate = mask_mr.get('rate', 0)
+        mask_w = mask_mr.get('mask_w', 0)
+
+        tree_entries = self._auto_mask_trees.get(mask, [])
+        if not tree_entries:
+            messagebox.showinfo("提示", "该 mask 没有可用的决策树数据")
+            return
+
+        from bridge_dfs import build_optimal_decision_tree
+        from bridge_cards import card_text
+
+        win = tk.Toplevel(self.root)
+        win.title(f"最优决策树 — mask={mask:0{len(self.groups or [])}b}")
+        win.geometry("1100x750")
+        win.transient(self.root)
+        win.grab_set()
+
+        hdr = (f"mask={mask:0{len(self.groups or [])}b}  最优成功率 = {overall_rate:.2f}%\n"
+               f"北家持牌总权重 = {mask_w:,.0f}   "
+               f"该 mask 下共 {len(tree_entries)} 种不同持牌组合")
+        ttk.Label(win, text=hdr, font=("", 12, "bold"), foreground='#064',
+                  justify='left', wraplength=1060).pack(padx=16, pady=(12, 6), anchor='w')
+
+        canvas = tk.Canvas(win, highlightthickness=0)
+        scroll = ttk.Scrollbar(win, orient='vertical', command=canvas.yview)
+        inner = ttk.Frame(canvas)
+        inner.bind('<Configure>', lambda e: canvas.configure(scrollregion=canvas.bbox('all')))
+        canvas.create_window((0, 0), window=inner, anchor='nw')
+        canvas.configure(yscrollcommand=scroll.set)
+        canvas.pack(side='left', fill='both', expand=True, padx=(16, 0), pady=4)
+        scroll.pack(side='right', fill='y', pady=4)
+
+        normalized = []
+        for entry in tree_entries:
+            if isinstance(entry, dict):
+                root = entry.get('tree')
+                north_hs = entry.get('north_hs', [[], [], [], []])
+                north_sl = entry.get('north_sl', [0, 0, 0, 0])
+                tot_w = entry.get('weight', 0)
+            else:
+                try:
+                    hps, cands, tot_w = entry
+                    root = build_optimal_decision_tree(
+                        cands, self._auto_target_tricks, self._auto_target_losers)
+                    north_hs = [sorted(hps[s].honor_set) for s in range(4)]
+                    north_sl = [hps[s].suit_len_N for s in range(4)]
+                except Exception:
+                    continue
+            if root is None:
+                continue
+            normalized.append((root, north_hs, north_sl, tot_w))
+
+        for ei, (root, north_hs, north_sl, tot_w) in enumerate(normalized):
+
+            frame = ttk.LabelFrame(inner, padding=8)
+            frame.pack(fill='x', padx=6, pady=6)
+
+            hs_parts = []
+            for s in range(4):
+                hs = [card_text(c) for c in north_hs[s]]
+                sl = north_sl[s]
+                hs_parts.append(f"{SUITS[s]}({sl}):{''.join(hs) if hs else '—'}")
+            hs_text = "  ".join(hs_parts)
+
+            if root and not root.get('is_leaf'):
+                frame.config(
+                    text=f"组合 #{ei+1}  北家=[{hs_text}]  权重={tot_w:,.0f}  最优成功率={root['node_rate']*100:.2f}%")
+            else:
+                frame.config(
+                    text=f"组合 #{ei+1}  北家=[{hs_text}]  权重={tot_w:,.0f}  无可行打法")
+
+            RANKS = ['A', 'K', 'Q', 'J', 'T', '9', '8', '7', '6', '5', '4', '3', '2']
+            north_full = []
+            south_full = []
+            for s in range(4):
+                suit_cards = [cid for cid in range(52) if cid // 13 == s]
+                south_sorted = sorted([cid for cid in suit_cards if cid in self.excluded], key=rank_of)
+                north_sorted = sorted(list(north_hs[s]), key=rank_of)
+                unknown_count = north_sl[s] - len(north_hs[s])
+                if unknown_count > 0:
+                    north_display = ''.join(RANKS[rank_of(c)] for c in north_sorted) + 'x' * unknown_count
+                else:
+                    north_display = ''.join(RANKS[rank_of(c)] for c in north_sorted)
+                south_display = ''.join(RANKS[rank_of(c)] for c in south_sorted)
+                north_full.append(f"{SUITS[s]} {north_display}")
+                south_full.append(f"{SUITS[s]} {south_display}")
+
+            ns_frame = ttk.Frame(frame)
+            ns_frame.pack(fill='x', padx=4, pady=(2, 4))
+            ttk.Label(ns_frame, text="北家:", foreground='#006', font=('', 12)).grid(row=0, column=0, sticky='e')
+            ttk.Label(ns_frame, text='  '.join(north_full), font=('Consolas', 12)).grid(row=0, column=1, sticky='w')
+            ttk.Label(ns_frame, text="南家:", foreground='#a40', font=('', 12)).grid(row=1, column=0, sticky='e')
+            ttk.Label(ns_frame, text='  '.join(south_full), font=('Consolas', 12)).grid(row=1, column=1, sticky='w')
+
+            txt = tk.Text(frame, height=14, wrap='none', font=('Consolas', 10),
+                          bg='#fafafa', relief='solid', bd=1,
+                          tabs=(80, 180, 260, 340, 420))
+            txt.tag_configure('ok', foreground='#064')
+            txt.tag_configure('fail', foreground='#a33')
+            txt.tag_configure('h', foreground='#000', font=('Consolas', 10, 'bold'))
+            txt.pack(fill='x', padx=4, pady=4)
+
+            header = f"{'':>4}\t打法\t成功概率\t节点成功率\t剩余T/L\t→ 分支\n"
+            txt.insert('end', header, 'h')
+
+            def add_lines(node, depth=0):
+                indent = "│  " * depth
+                if node.get('is_leaf'):
+                    ok = node.get('success', False)
+                    label = '✅ 成功' if ok else '❌ 失败'
+                    line = f"{indent}{'└→':>4}\t{label}\t\t\t{node.get('tricks_left','?')}/{node.get('losers_left','?')}\n"
+                    txt.insert('end', line, 'ok' if ok else 'fail')
+                    return
+
+                pp = node['pp']
+                pp_obj = pp.get('pp')
+                if pp_obj:
+                    action_str = f"{SUITS[node['suit']]} {pp_obj.play_type}"
+                else:
+                    action_str = f"{SUITS[node['suit']]} (默认)"
+
+                succ_c = node.get('success_child') or {}
+                fail_c = node.get('fail_child')
+
+                if fail_c is None:
+                    if succ_c.get('is_leaf'):
+                        arrow = '→ ✅' if succ_c.get('success') else '→ ❌'
+                    else:
+                        s = succ_c.get('suit', -1)
+                        arrow = f"→ {SUITS[s]}" if 0 <= s < 4 else '→ ?'
+                elif fail_c.get('is_leaf') and fail_c.get('success') is False:
+                    s = succ_c.get('suit', -1)
+                    arrow = f"→ {SUITS[s]}" if 0 <= s < 4 else '→ ?'
+                else:
+                    def _lbl(c):
+                        if c.get('is_leaf'):
+                            return '✅' if c.get('success') else '❌'
+                        s = c.get('suit', -1)
+                        return SUITS[s] if 0 <= s < 4 else '?'
+                    arrow = f"→ {_lbl(succ_c)} / ↘ {_lbl(fail_c)}"
+
+                line = (f"{indent}{depth+1:>4}\t{action_str}\t"
+                        f"{node['prob']*100:.1f}%\t"
+                        f"{node['node_rate']*100:.2f}%\t"
+                        f"{node['tricks_left']}/{node['losers_left']}\t"
+                        f"{arrow}\n")
+                txt.insert('end', line)
+                add_lines(succ_c, depth + 1)
+                if fail_c is not None:
+                    add_lines(fail_c, depth + 1)
+
+            if root:
+                add_lines(root)
+
+            txt.config(state='disabled')
+
+        ttk.Button(win, text="关闭", command=win.destroy).pack(pady=8)
 
 
     def _show_opponent_splits(self):
@@ -797,7 +956,7 @@ class BridgeAppDialogs:
         tab_self = ttk.Frame(nb, padding=6)
         nb.add(tab_self, text="📋 本花色条件（多组=或）")
 
-        ttk.Label(tab_self, text=f"{SUITS[suit]} 北家(N): {format_suit_display(hp.honor_set, suit, hp.suit_len_N, frozenset())}",
+        ttk.Label(tab_self, text=f"{SUITS[suit]} 北家(N): {format_suit_display(hp.honor_set, suit, hp.suit_len_N, hp.honor_set)}",
                   font=("", 10, "bold"), foreground='#006').grid(row=0, column=0, columnspan=6, sticky='w')
         s_in_S = sum(1 for c in hp.excluded_S if suit_of(c) == suit)
         w_pool = [c for c in range(13) if card_id(suit, c) not in hp.excluded_S and card_id(suit, c) not in hp.honor_set]

@@ -1,31 +1,24 @@
 import tkinter as tk
-from collections import defaultdict
 from math import comb
-from pathlib import Path
 from tkinter import ttk, messagebox
 
-from bridge_cards import (
-    SUITS, SUIT_COLORS, RANK_LABELS, HONOR_RANKS, TEN_RANK, MAX_GROUPS,
-    card_id, suit_of, rank_of, hcp_of, card_text, format_suit_display,
-    card_from_text, enumerate_all, compute_masked_weights, compute_atomic_table,
-)
 from bridge_auto import (
-    parse_contract,
-    enumerate_north_honor_patterns,
     compute_lead_in_probability,
     HonorPattern, CondGroup, PlayPattern,
     cross_combine, compute_total_success_probability,
-    aggregate_scenarios_by_mask,
+    aggregate_scenarios_by_mask, _pp_signature,
+    build_tree_entries_for_json, deserialize_tree,
+)
+from bridge_cards import (
+    SUITS, SUIT_COLORS, RANK_LABELS, HONOR_RANKS, TEN_RANK, card_id, suit_of, rank_of, hcp_of, format_suit_display,
+    enumerate_all, compute_masked_weights, compute_atomic_table,
 )
 from bridge_dist import _safe_eval_expr, exact_dist, not_worse
 from bridge_logic import (
-    _adjust_ast_for_delete, _ast_to_expr,
     eval_logic_expr, simplify_masks_to_terms, simplify_masks_to_expr,
 )
 from bridge_ui_config import (
-    HANDS_DIR, DEFAULT_SAVE,
     _save_play_types, _DEFAULT_PLAY_TYPES,
-    CONTRACT_NAMES,
 )
 
 
@@ -1365,7 +1358,7 @@ class BridgeAppStep4:
             messagebox.showwarning("无结果", "没有任何花色可枚举")
             return
 
-        scenarios = cross_combine(
+        scenarios, mask_trees = cross_combine(
             four_suit_patterns,
             self.suit_play_patterns,
             target_tricks, target_losers,
@@ -1391,10 +1384,11 @@ class BridgeAppStep4:
             total_pct += (w / atoms_total_B) * mask_rate_map.get(mask, 0)
 
         self._auto_scenarios = scenarios
-        self._auto_contract = contract
+        self._auto_contract = self.auto_contract.get() if hasattr(self, 'auto_contract') else str(contract)
         self._auto_target_tricks = target_tricks
         self._auto_target_losers = target_losers
         self._auto_success_pct = total_pct
+        self._auto_mask_trees = mask_trees
 
         self.atoms = atoms
         self.mask_samples = mask_samples
@@ -1410,47 +1404,17 @@ class BridgeAppStep4:
             hit_union |= g['must_have']
             hit_union |= g['avoid']
 
-        scenario_sk = {}
-        for sc in scenarios:
-            all_h = set()
-            for hp in sc.patterns:
-                all_h |= hp.honor_set
-            key_fs = frozenset(c for c in all_h if c in hit_union)
-            m = sc.hit_mask
-            entry = scenario_sk.setdefault((m, key_fs), [0.0, 0.0])
-            entry[1] += sc.weight
-            if sc.success:
-                entry[0] += sc.weight
-
-        for mask, samples in mask_samples.items():
-            if not samples:
-                continue
-            merged = {}
-            for cards_fs, w in samples:
-                key_cards = frozenset(c for c in cards_fs if c in hit_union)
-                entry = merged.setdefault(key_cards, {'weight': 0, 'first_cards': cards_fs})
-                entry['weight'] += w
-            rates = {}
-            for key_fs, info in merged.items():
-                w_succ, w_total = scenario_sk.get((mask, key_fs), [0.0, 0.0])
-                if w_total > 0:
-                    rate = w_succ / w_total * 100.0
-                else:
-                    rate = mask_rate_map.get(mask, 0)
-                ckey_hit = ','.join(sorted(card_text(c) for c in key_fs))
-                ckey_full = ','.join(sorted(card_text(c) for c in info['first_cards']))
-                rates[ckey_hit] = f"{rate:.4f}"
-                if ckey_full != ckey_hit:
-                    rates[ckey_full] = f"{rate:.4f}"
-            if rates:
-                self.sample_rates[mask] = rates
+        self._auto_mask_rates = {}
+        for mr in mask_rates:
+            self._auto_mask_rates[mr['mask']] = mr
 
         masks_in_atoms = {a['mask'] for a in atoms if a['weight'] > 0}
 
         play_groups = {}
         for mr in mask_rates:
             if mr['mask'] in masks_in_atoms:
-                pg = play_groups.setdefault(mr['best_pp_sigs'], {'masks': set(), 'rate_sum_w': 0.0, 'w_sum': 0.0, 'pps': mr['best_pps']})
+                pp_sigs = tuple(_pp_signature(pp) for pp in mr['best_pps']) if mr['best_pps'] else ()
+                pg = play_groups.setdefault(pp_sigs, {'masks': set(), 'rate_sum_w': 0.0, 'w_sum': 0.0, 'pps': mr['best_pps']})
                 pg['masks'].add(mr['mask'])
                 atom_w = mask_w.get(mr['mask'], 0)
                 pg['rate_sum_w'] += mr['rate'] * atom_w
@@ -1496,8 +1460,60 @@ class BridgeAppStep4:
                 f"🎯 半自动成功率 = {total_pct:.2f}%\n"
                 f"（部分花色未配置打法，已自动用默认大牌顶张兜底）")
 
+        self._mark_dirty()
+
     def _auto_are_all_configured(self):
         return all(self.suit_play_patterns[s] for s in range(4))
+
+    def _collect_auto_result_for_json(self):
+        trees = getattr(self, '_auto_mask_trees', None)
+        if not trees:
+            return None
+        try:
+            return {
+                'version': 1,
+                'contract': self._auto_contract,
+                'target_tricks': self._auto_target_tricks,
+                'target_losers': self._auto_target_losers,
+                'overall_rate': round(self._auto_success_pct, 4),
+                'mask_rates': {str(k): {
+                    'rate': round(v['rate'], 4),
+                    'best_rate': round(v['best_rate'], 4),
+                    'mask_w': int(v['mask_w']),
+                } for k, v in (getattr(self, '_auto_mask_rates', {}) or {}).items()},
+                'trees': build_tree_entries_for_json(
+                    trees, self._auto_target_tricks, self._auto_target_losers),
+            }
+        except Exception:
+            return None
+
+    def _restore_auto_result_from_json(self, data):
+        if not data or data.get('version') != 1:
+            return False
+        try:
+            self._auto_contract = data.get('contract', '')
+            self._auto_target_tricks = data.get('target_tricks', 0)
+            self._auto_target_losers = data.get('target_losers', 0)
+            self._auto_success_pct = data.get('overall_rate', 0)
+            self._auto_mask_rates = {}
+            for k, v in data.get('mask_rates', {}).items():
+                self._auto_mask_rates[int(k)] = v
+            self._auto_mask_trees = {}
+            for mask_str, entries in data.get('trees', {}).items():
+                mask = int(mask_str)
+                restored = []
+                for e in entries:
+                    restored.append({
+                        'north_hs': e.get('north_hs', [[], [], [], []]),
+                        'north_sl': e.get('north_sl', [0, 0, 0, 0]),
+                        'weight': e.get('weight', 0),
+                        'tree': deserialize_tree(e.get('tree')),
+                    })
+                self._auto_mask_trees[mask] = restored
+            self._auto_scenarios = []
+            return True
+        except Exception:
+            return False
 
     def _auto_fill_step4_from_groups(self, group_data, contract):
         groups = []
