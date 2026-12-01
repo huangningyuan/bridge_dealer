@@ -125,14 +125,7 @@ class BridgeAppDialogs:
             w_sum = entry['weight']
             cards_fs = entry['first_cards']
             sample_row = header_row + 1 + idx
-            n_hcp_row = sum(hcp_of(c) for c in cards_fs)
-            ew_hcp_row = 40 - s_hcp_val - n_hcp_row
-            if west_hcp_target is not None:
-                e_hcp_row = ew_hcp_row - west_hcp_target
-                label_text = f"{idx + 1}\nW={west_hcp_target} E={e_hcp_row}"
-            else:
-                label_text = f"{idx + 1}\nEW={ew_hcp_row}"
-            ttk.Label(row_f, text=label_text, width=6, font=("", 14)
+            ttk.Label(row_f, text=str(idx + 1), width=6, font=("", 14)
                       ).grid(row=sample_row, column=0, padx=4, sticky='')
             for s in range(4):
                 suit_count = sum(1 for c in cards_fs if suit_of(c) == s)
