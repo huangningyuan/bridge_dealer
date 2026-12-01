@@ -684,7 +684,7 @@ def _cross_combine_direct(all_results, play_patterns_by_suit,
             pp_by_suit = [None] * 4
             node = root
             while node and not node.get('is_leaf'):
-                pp_by_suit[node['suit']] = node['pp']
+                pp_by_suit[node['suit']] = node['pp']['pp']
                 node = node.get('success_child') or node.get('fail_child')
             if any(p is None for p in pp_by_suit):
                 for s in range(4):
@@ -713,7 +713,7 @@ def _build_scenarios(hps, active_pps, indices, base_weight,
         pp_by_suit = [None] * 4
         node = root
         while node and not node.get('is_leaf'):
-            pp_by_suit[node['suit']] = node['pp']
+            pp_by_suit[node['suit']] = node['pp']['pp']
             node = node.get('success_child') or node.get('fail_child')
         if any(p is None for p in pp_by_suit):
             for s in range(4):
