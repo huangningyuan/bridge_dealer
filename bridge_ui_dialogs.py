@@ -329,9 +329,10 @@ class BridgeAppDialogs:
             ttk.Label(row_f, text=f"最优成功率: {dfs_rate:.2f}%",
                       font=("", 11, "bold"), foreground='#064').grid(
                 row=final_btns_row, column=0, padx=8, sticky='w')
-            ttk.Button(row_f, text="🔬 查看打法",
-                       command=lambda m=mask_for_step4: self._show_dfs_detail(m)).grid(
-                row=final_btns_row, column=1, columnspan=3, sticky='w', padx=8)
+            if dfs_rate > 0:
+                ttk.Button(row_f, text="🔬 查看打法",
+                           command=lambda m=mask_for_step4: self._show_dfs_detail(m)).grid(
+                    row=final_btns_row, column=1, columnspan=3, sticky='w', padx=8)
 
         ttk.Button(row_f, text="关闭", command=win.destroy).grid(
             row=final_btns_row,
@@ -390,14 +391,14 @@ class BridgeAppDialogs:
         for entry in tree_entries:
             if isinstance(entry, dict):
                 root = entry.get('tree')
-                north_hs = entry.get('north_hs', [[], [], [], []])
+                north_hs = [frozenset(entry.get('north_hs', [[], [], [], []])[s]) for s in range(4)]
                 tot_w = entry.get('weight', 0)
             else:
                 try:
                     hps, cands, tot_w = entry
                     root = build_optimal_decision_tree(
                         cands, self._auto_target_tricks, self._auto_target_losers)
-                    north_hs = [sorted(hps[s].honor_set) for s in range(4)]
+                    north_hs = [frozenset(hps[s].honor_set) for s in range(4)]
                     if not top_sl:
                         top_sl = [hps[s].suit_len_N for s in range(4)]
                 except Exception:
