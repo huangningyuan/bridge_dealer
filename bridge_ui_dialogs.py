@@ -86,7 +86,7 @@ class BridgeAppDialogs:
             hdr_lbl.config(wraplength=max(300, hdr_lbl.winfo_width()))
         row_f.bind('<Configure>', _on_hdr_resize)
 
-        show_rate_cols = is_step4 and is_complete
+        show_rate_cols = False
         if is_step4 and not is_complete:
             ttk.Label(row_f,
                       text=f"⚠ 仅展示 top {self.sample_count}（共 {len(merged):,} 种），未覆盖全部组合，无法分别填写成功率",
@@ -363,7 +363,16 @@ class BridgeAppDialogs:
             return
 
         from bridge_dfs import build_optimal_decision_tree
-        from bridge_cards import card_text
+        from bridge_cards import card_text, SUITS, HONOR_RANKS, card_id, rank_of, suit_of
+
+        suit_focus_honors = [frozenset() for _ in range(4)]
+        for g in (getattr(self, 'groups', None) or []):
+            for cid in g.get('must_have', frozenset()):
+                s = suit_of(cid)
+                suit_focus_honors[s] = suit_focus_honors[s] | frozenset({cid})
+            for cid in g.get('avoid', frozenset()):
+                s = suit_of(cid)
+                suit_focus_honors[s] = suit_focus_honors[s] | frozenset({cid})
 
         win = tk.Toplevel(self.root)
         win.title(f"最优决策树 — mask={mask:0{len(self.groups or [])}b}")
@@ -427,8 +436,9 @@ class BridgeAppDialogs:
 
             hs_parts = []
             for s in range(4):
-                hs = [card_text(c) for c in north_hs[s]]
-                sl = top_sl[s] if s < len(top_sl) else len(hs)
+                focus_hs = north_hs[s] & suit_focus_honors[s] if suit_focus_honors[s] else north_hs[s]
+                hs = [card_text(c) for c in focus_hs]
+                sl = top_sl[s] if s < len(top_sl) else len(north_hs[s])
                 hs_parts.append(f"{SUITS[s]}({sl}):{''.join(hs) if hs else '—'}")
             hs_text = "  ".join(hs_parts)
 
@@ -445,13 +455,16 @@ class BridgeAppDialogs:
             for s in range(4):
                 suit_cards = [cid for cid in range(52) if cid // 13 == s]
                 south_sorted = sorted([cid for cid in suit_cards if cid in self.excluded], key=rank_of)
-                north_sorted = sorted(list(north_hs[s]), key=rank_of)
+                focus_hs = north_hs[s] & suit_focus_honors[s] if suit_focus_honors[s] else north_hs[s]
+                north_sorted = sorted(list(focus_hs), key=rank_of)
+                non_focus_honors = north_hs[s] - suit_focus_honors[s] if suit_focus_honors[s] else set()
                 sl = top_sl[s] if s < len(top_sl) else len(north_hs[s])
-                unknown_count = sl - len(north_hs[s])
-                if unknown_count > 0:
-                    north_display = ''.join(RANKS[rank_of(c)] for c in north_sorted) + 'x' * unknown_count
+                hidden_count = len(non_focus_honors) + (sl - len(north_hs[s]))
+                focus_str = ''.join(RANKS[rank_of(c)] for c in north_sorted)
+                if hidden_count > 0:
+                    north_display = focus_str + 'x' * hidden_count
                 else:
-                    north_display = ''.join(RANKS[rank_of(c)] for c in north_sorted)
+                    north_display = focus_str
                 south_display = ''.join(RANKS[rank_of(c)] for c in south_sorted)
                 north_full.append(f"{SUITS[s]} {north_display}")
                 south_full.append(f"{SUITS[s]} {south_display}")
@@ -1016,23 +1029,29 @@ class BridgeAppDialogs:
 
             mh_frame = ttk.Frame(gf)
             mh_frame.pack(fill='x', pady=(4, 0))
-            ttk.Label(mh_frame, text="必须有:", width=8).pack(side='left')
+            ttk.Label(mh_frame, text="W:", width=6, foreground='#059', font=("", 9, "bold")).pack(side='left')
             mh_vars = {}
             for rank in HONOR_RANKS:
                 cid = card_id(suit, rank)
                 v = tk.BooleanVar(value=(cid in g_data.get('must_have', set())))
                 mh_vars[cid] = v
-                ttk.Checkbutton(mh_frame, text=RANK_LABELS[rank], variable=v).pack(side='left')
+                btn = ttk.Checkbutton(mh_frame, text=RANK_LABELS[rank], variable=v)
+                if cid not in w_pool_honors:
+                    btn.config(state='disabled')
+                btn.pack(side='left')
 
             av_frame = ttk.Frame(gf)
             av_frame.pack(fill='x', pady=2)
-            ttk.Label(av_frame, text="不能有:", width=8).pack(side='left')
+            ttk.Label(av_frame, text="E:", width=6, foreground='#b91c1c', font=("", 9, "bold")).pack(side='left')
             av_vars = {}
             for rank in HONOR_RANKS:
                 cid = card_id(suit, rank)
                 v = tk.BooleanVar(value=(cid in g_data.get('avoid', set())))
                 av_vars[cid] = v
-                ttk.Checkbutton(av_frame, text=RANK_LABELS[rank], variable=v).pack(side='left')
+                btn = ttk.Checkbutton(av_frame, text=RANK_LABELS[rank], variable=v)
+                if cid not in w_pool_honors:
+                    btn.config(state='disabled')
+                btn.pack(side='left')
 
             def _remove():
                 if len(group_widgets) <= 1:
