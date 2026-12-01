@@ -1,3 +1,4 @@
+import copy
 import tkinter as tk
 from math import comb
 from tkinter import ttk, messagebox
@@ -859,16 +860,22 @@ class BridgeAppStep4:
                 if on_edit is None:
                     on_edit = _row_on_edit
                 pp_type = tk.StringVar(value='大牌顶张')
-                lead_var = tk.StringVar(value='不限')
                 st_var = tk.StringVar(value='')
                 sl_var = tk.StringVar(value='')
                 ft_var = tk.StringVar(value='')
                 fl_var = tk.StringVar(value='')
+                multi_var = tk.BooleanVar(value=False)
                 entry = {}
                 adv_state = {
+                    'multi_mode': False,
+                    'fallback': {
+                        'success_tricks': 0, 'success_losers': 0,
+                        'fail_tricks': 0, 'fail_losers': 2,
+                    },
                     'cond_groups': [{
                         'suit_len_min': 0, 'suit_len_max': hp_cap.suit_out,
                         'must_have': set(), 'avoid': set(),
+                        'result_tricks': None, 'result_losers': None,
                     }],
                     'alt_suit_conds': [], 'cross_honor_conds': [],
                 }
@@ -880,21 +887,27 @@ class BridgeAppStep4:
                 pp_combo.pack(side='left')
                 ttk.Button(row, text="📋", width=2,
                            command=self._open_play_type_manager).pack(side='left', padx=1)
-                lead_combo = ttk.Combobox(row, textvariable=lead_var, width=6,
-                             values=['被首攻', '不被首攻', '不限'], state='readonly')
-                lead_combo.pack(side='left', padx=2)
-                ttk.Label(row, text="S:").pack(side='left')
-                st_entry = ttk.Entry(row, textvariable=st_var, width=2)
-                st_entry.pack(side='left')
-                ttk.Label(row, text="/").pack(side='left')
-                sl_entry = ttk.Entry(row, textvariable=sl_var, width=2)
-                sl_entry.pack(side='left', padx=(0, 4))
-                ttk.Label(row, text="F:").pack(side='left')
-                ft_entry = ttk.Entry(row, textvariable=ft_var, width=2)
-                ft_entry.pack(side='left')
-                ttk.Label(row, text="/").pack(side='left')
-                fl_entry = ttk.Entry(row, textvariable=fl_var, width=2)
-                fl_entry.pack(side='left')
+                multi_ck = ttk.Checkbutton(row, text="多条件", variable=multi_var)
+                multi_ck.pack(side='left', padx=2)
+                sf_label_s = ttk.Label(row, text="S:")
+                sf_entry_st = ttk.Entry(row, textvariable=st_var, width=2)
+                sf_label_slash1 = ttk.Label(row, text="/")
+                sf_entry_sl = ttk.Entry(row, textvariable=sl_var, width=2)
+                sf_label_f = ttk.Label(row, text="F:")
+                sf_entry_ft = ttk.Entry(row, textvariable=ft_var, width=2)
+                sf_label_slash2 = ttk.Label(row, text="/")
+                sf_entry_fl = ttk.Entry(row, textvariable=fl_var, width=2)
+
+                def _show_sf(on):
+                    for w in (sf_label_s, sf_entry_st, sf_label_slash1, sf_entry_sl,
+                              sf_label_f, sf_entry_ft, sf_label_slash2, sf_entry_fl):
+                        if on:
+                            w.pack(side='left')
+                            sf_entry_sl.pack(side='left', padx=(0, 4))
+                        else:
+                            w.pack_forget()
+                _show_sf(True)
+                multi_var.trace_add('write', lambda *_: _show_sf(not multi_var.get()))
 
                 def _wheel_to_canvas(*_):
                     return "break"
@@ -903,19 +916,25 @@ class BridgeAppStep4:
                         canvas.yview_scroll(int(-ev.delta / 120), 'units')
                         return "break"
                     return _h
-                for w in (pp_combo, lead_combo, st_entry, sl_entry, ft_entry, fl_entry):
+                for w in (pp_combo, sf_entry_st, sf_entry_sl, sf_entry_ft, sf_entry_fl):
                     w.bind('<MouseWheel>', _make_wheel_handler(canvas))
 
                 def _open_advanced(pe_ref=entry, hp_c=hp_cap, r=row):
+                    def _on_dialog_saved():
+                        pe_ref['multi_var'].set(pe_ref['adv_state'].get('multi_mode', False))
+                        orig_saved = pe_ref.get('on_saved')
+                        if orig_saved:
+                            orig_saved()
                     self._open_pp_advanced_dialog(r, suit, hp_c, pe_ref['adv_state'],
-                                                  on_saved=pe_ref.get('on_saved'))
+                                                  on_saved=_on_dialog_saved)
                 ttk.Button(row, text="⚙️", width=2, command=_open_advanced).pack(side='left', padx=2)
 
                 entry.update({
                     'hp': hp_cap,
-                    'type_var': pp_type, 'lead_var': lead_var,
+                    'type_var': pp_type,
                     'st_var': st_var, 'sl_var': sl_var,
                     'ft_var': ft_var, 'fl_var': fl_var,
+                    'multi_var': multi_var,
                     'adv_state': adv_state,
                     'is_default': True,
                 })
@@ -931,11 +950,11 @@ class BridgeAppStep4:
 
                 _h_edit = _make_edit_handler()
                 pp_type.trace_add('write', _h_edit)
-                lead_var.trace_add('write', _h_edit)
                 st_var.trace_add('write', _h_edit)
                 sl_var.trace_add('write', _h_edit)
                 ft_var.trace_add('write', _h_edit)
                 fl_var.trace_add('write', _h_edit)
+                multi_var.trace_add('write', _h_edit)
                 entry['on_saved'] = _h_edit
 
                 def _remove(r=row, ppw_ref=ppw, ent=entry):
@@ -951,7 +970,6 @@ class BridgeAppStep4:
                 pp = _make_default_play_pattern(hp_for_top)
                 pe['_suspend_trace'] = True
                 pe['type_var'].set(pp.play_type)
-                pe['lead_var'].set(pp.lead_source)
                 pe['st_var'].set(str(pp.success_tricks))
                 pe['sl_var'].set(str(pp.success_losers))
                 pe['ft_var'].set(str(pp.fail_tricks))
@@ -968,18 +986,30 @@ class BridgeAppStep4:
                         _add_pp_row()
                     pe = pp_widgets[idx]
                     pe['type_var'].set(ep.play_type)
-                    pe['lead_var'].set(ep.lead_source)
-                    pe['st_var'].set(str(ep.success_tricks))
-                    pe['sl_var'].set(str(ep.success_losers))
-                    pe['ft_var'].set(str(ep.fail_tricks))
-                    pe['fl_var'].set(str(ep.fail_losers))
+                    is_multi = any(cg.result_tricks is not None for cg in ep.cond_groups)
+                    pe['multi_var'].set(is_multi)
+                    if not is_multi:
+                        pe['st_var'].set(str(ep.success_tricks))
+                        pe['sl_var'].set(str(ep.success_losers))
+                        pe['ft_var'].set(str(ep.fail_tricks))
+                        pe['fl_var'].set(str(ep.fail_losers))
                     adv_new = {
+                        'multi_mode': is_multi,
+                        'fallback': {
+                            'success_tricks': ep.success_tricks,
+                            'success_losers': ep.success_losers,
+                            'fail_tricks': ep.fail_tricks,
+                            'fail_losers': ep.fail_losers,
+                        },
                         'cond_groups': [
                             {
                                 'suit_len_min': cg.suit_len_min,
                                 'suit_len_max': cg.suit_len_max if cg.suit_len_max is not None else hp.suit_out,
                                 'must_have': set(cg.must_have),
                                 'avoid': set(cg.avoid),
+                                'result_tricks': cg.result_tricks,
+                                'result_losers': cg.result_losers,
+                                'result_name': cg.result_name,
                             }
                             for cg in ep.cond_groups
                         ],
@@ -1033,13 +1063,12 @@ class BridgeAppStep4:
 
         batch_expr_var = tk.StringVar(value='')
         batch_type_var = tk.StringVar(value='大牌顶张')
-        batch_lead_var = tk.StringVar(value='不限')
-        batch_st_var = tk.StringVar(value='')
-        batch_sl_var = tk.StringVar(value='')
-        batch_ft_var = tk.StringVar(value='')
-        batch_fl_var = tk.StringVar(value='')
-        batch_len_min_var = tk.StringVar(value='0')
-        batch_len_max_var = tk.StringVar(value=str(suit_out))
+        _batch_adv_state = {
+            'multi_mode': False,
+            'fallback': {'success_tricks': 0, 'success_losers': 2, 'fail_tricks': 0, 'fail_losers': 13},
+            'cond_groups': [{'suit_len_min': 0, 'suit_len_max': suit_out, 'must_have': set(), 'avoid': set(), 'result_tricks': None, 'result_losers': None}],
+            'alt_suit_conds': [], 'cross_honor_conds': [],
+        }
 
         b_row1 = ttk.Frame(batch_frame)
         b_row1.pack(fill='x')
@@ -1059,84 +1088,8 @@ class BridgeAppStep4:
                      values=self.play_type_list, state='readonly').pack(side='left', padx=3)
         ttk.Button(b_row2, text="📋", width=2,
                    command=self._open_play_type_manager).pack(side='left')
-        ttk.Label(b_row2, text="首攻:").pack(side='left')
-        ttk.Combobox(b_row2, textvariable=batch_lead_var, width=6,
-                     values=['被首攻', '不被首攻', '不限'], state='readonly').pack(side='left', padx=3)
-        ttk.Label(b_row2, text="S:").pack(side='left')
-        ttk.Entry(b_row2, textvariable=batch_st_var, width=2).pack(side='left')
-        ttk.Label(b_row2, text="/").pack(side='left')
-        ttk.Entry(b_row2, textvariable=batch_sl_var, width=2).pack(side='left', padx=(2, 6))
-        ttk.Label(b_row2, text="F:").pack(side='left')
-        ttk.Entry(b_row2, textvariable=batch_ft_var, width=2).pack(side='left')
-        ttk.Label(b_row2, text="/").pack(side='left')
-        ttk.Entry(b_row2, textvariable=batch_fl_var, width=2).pack(side='left', padx=(2, 6))
-
-        b_row3 = ttk.Frame(batch_frame)
-        b_row3.pack(fill='x', pady=(4, 0))
-        ttk.Label(b_row3, text="西家单独张数:", foreground='#006').pack(side='left')
-        ttk.Label(b_row3, text="最小").pack(side='left', padx=(6, 0))
-        ttk.Entry(b_row3, textvariable=batch_len_min_var, width=3).pack(side='left')
-        ttk.Label(b_row3, text="最大").pack(side='left', padx=(6, 0))
-        ttk.Entry(b_row3, textvariable=batch_len_max_var, width=3).pack(side='left')
-
-        b_row_mh = ttk.Frame(batch_frame)
-        b_row_mh.pack(fill='x', pady=(2, 0))
-        ttk.Label(b_row_mh, text="必须有:", foreground='#006', width=8).pack(side='left')
-        batch_mh_vars = {}
-        for rank in HONOR_RANKS:
-            cid = card_id(suit, rank)
-            v = tk.BooleanVar(value=False)
-            batch_mh_vars[cid] = v
-            ttk.Checkbutton(b_row_mh, text=RANK_LABELS[rank], variable=v).pack(side='left')
-
-        b_row_av = ttk.Frame(batch_frame)
-        b_row_av.pack(fill='x', pady=(2, 0))
-        ttk.Label(b_row_av, text="不能有:", foreground='#006', width=8).pack(side='left')
-        batch_av_vars = {}
-        for rank in HONOR_RANKS:
-            cid = card_id(suit, rank)
-            v = tk.BooleanVar(value=False)
-            batch_av_vars[cid] = v
-            ttk.Checkbutton(b_row_av, text=RANK_LABELS[rank], variable=v).pack(side='left')
-
-        other_suits = [SUITS[s] for s in range(4) if s != suit]
-        batch_alt_suit_var = tk.StringVar(value='')
-        batch_alt_lmin_var = tk.StringVar(value='')
-        batch_alt_lmax_var = tk.StringVar(value='')
-        batch_cross_suit_var = tk.StringVar(value='')
-        batch_cross_mh_vars = {}
-        batch_cross_av_vars = {}
-
-        b_row_alt = ttk.Frame(batch_frame)
-        b_row_alt.pack(fill='x', pady=(6, 0))
-        ttk.Label(b_row_alt, text="跨花色张数:", foreground='#059').pack(side='left')
-        ttk.Combobox(b_row_alt, textvariable=batch_alt_suit_var, width=4,
-                     values=other_suits, state='readonly').pack(side='left', padx=(4, 0))
-        ttk.Label(b_row_alt, text="min").pack(side='left', padx=(4, 0))
-        ttk.Entry(b_row_alt, textvariable=batch_alt_lmin_var, width=3).pack(side='left')
-        ttk.Label(b_row_alt, text="max").pack(side='left', padx=(4, 0))
-        ttk.Entry(b_row_alt, textvariable=batch_alt_lmax_var, width=3).pack(side='left')
-
-        b_row_cross = ttk.Frame(batch_frame)
-        b_row_cross.pack(fill='x', pady=(2, 0))
-        ttk.Label(b_row_cross, text="跨花色大牌:", foreground='#059').pack(side='left')
-        cross_suit_combo = ttk.Combobox(b_row_cross, textvariable=batch_cross_suit_var, width=4,
-                                        values=other_suits, state='readonly')
-        cross_suit_combo.pack(side='left', padx=(4, 0))
-        ttk.Label(b_row_cross, text="必须有:").pack(side='left', padx=(4, 0))
-        cross_mh_row = ttk.Frame(b_row_cross)
-        cross_mh_row.pack(side='left', padx=2)
-        for rank in HONOR_RANKS:
-            v = tk.BooleanVar(value=False)
-            batch_cross_mh_vars[rank] = v
-            ttk.Checkbutton(cross_mh_row, text=RANK_LABELS[rank], variable=v).pack(side='left')
-        ttk.Label(b_row_cross, text="不能有:").pack(side='left', padx=(8, 0))
-        cross_av_row = ttk.Frame(b_row_cross)
-        cross_av_row.pack(side='left', padx=2)
-        for rank in HONOR_RANKS:
-            v = tk.BooleanVar(value=False)
-            batch_cross_av_vars[rank] = v
-            ttk.Checkbutton(cross_av_row, text=RANK_LABELS[rank], variable=v).pack(side='left')
+        ttk.Button(b_row2, text="⚙️ 配置条件",
+                   command=lambda: self._open_pp_advanced_dialog(b_row2, suit, hp, _batch_adv_state)).pack(side='left', padx=4)
 
         def _apply_batch():
             expr = batch_expr_var.get().strip()
@@ -1158,71 +1111,32 @@ class BridgeAppStep4:
                 messagebox.showinfo("提示", "请先勾选行 或 填写表达式")
                 return
 
-            batch_must = frozenset(cid for cid, v in batch_mh_vars.items() if v.get())
-            batch_avoid = frozenset(cid for cid, v in batch_av_vars.items() if v.get())
-            try:
-                batch_lmin = int(batch_len_min_var.get() or 0)
-                batch_lmax = int(batch_len_max_var.get() or 13)
-            except ValueError:
-                messagebox.showerror("错误", "西家张数范围必须是整数")
-                return
-
-            alt_conds = []
-            av_suit_txt = batch_alt_suit_var.get().strip()
-            if av_suit_txt:
-                cs = SUITS.index(av_suit_txt)
-                try:
-                    alt_conds.append([cs, int(batch_alt_lmin_var.get() or 0), int(batch_alt_lmax_var.get() or 13)])
-                except ValueError:
-                    messagebox.showerror("错误", "跨花色张数必须是整数")
-                    return
-
-            cross_conds = []
-            cv_suit_txt = batch_cross_suit_var.get().strip()
-            if cv_suit_txt:
-                cs = SUITS.index(cv_suit_txt)
-                mh_set = [card_id(cs, rank) for rank, v in batch_cross_mh_vars.items() if v.get()]
-                av_set = [card_id(cs, rank) for rank, v in batch_cross_av_vars.items() if v.get()]
-                if mh_set or av_set:
-                    cross_conds.append([cs, mh_set, av_set])
+            template = copy.deepcopy(_batch_adv_state)
 
             for rd in targets:
                 rd['check'].set(True)
                 pe = rd['pp_widgets'][0]
                 pe['type_var'].set(batch_type_var.get())
-                pe['lead_var'].set(batch_lead_var.get())
-                pe['st_var'].set(batch_st_var.get())
-                pe['sl_var'].set(batch_sl_var.get())
-                pe['ft_var'].set(batch_ft_var.get())
-                pe['fl_var'].set(batch_fl_var.get())
-                pe['adv_state']['suit_len_min'] = batch_lmin
-                pe['adv_state']['suit_len_max'] = batch_lmax
-                pe['adv_state']['must_have'] = set(batch_must)
-                pe['adv_state']['avoid'] = set(batch_avoid)
-                if alt_conds:
-                    pe['adv_state']['alt_suit_conds'] = alt_conds
-                if cross_conds:
-                    pe['adv_state']['cross_honor_conds'] = cross_conds
+                pe['adv_state'] = copy.deepcopy(template)
+
+                is_multi = template.get('multi_mode', False)
+                pe['multi_var'].set(is_multi)
+
+                fb = template.get('fallback', {})
+                pe['_suspend_trace'] = True
+                if is_multi:
+                    pe['st_var'].set(str(fb.get('success_tricks', 0)))
+                    pe['sl_var'].set(str(fb.get('success_losers', 0)))
+                    pe['ft_var'].set('')
+                    pe['fl_var'].set('')
+                else:
+                    pe['st_var'].set(str(fb.get('success_tricks', 0)))
+                    pe['sl_var'].set(str(fb.get('success_losers', 2)))
+                    pe['ft_var'].set(str(fb.get('fail_tricks', 0)))
+                    pe['fl_var'].set(str(fb.get('fail_losers', 13)))
+                pe['_suspend_trace'] = False
 
             batch_expr_var.set('')
-            batch_st_var.set('')
-            batch_sl_var.set('')
-            batch_ft_var.set('')
-            batch_fl_var.set('')
-            batch_len_min_var.set('0')
-            batch_len_max_var.set('13')
-            batch_alt_suit_var.set('')
-            batch_alt_lmin_var.set('')
-            batch_alt_lmax_var.set('')
-            batch_cross_suit_var.set('')
-            for v in batch_mh_vars.values():
-                v.set(False)
-            for v in batch_av_vars.values():
-                v.set(False)
-            for v in batch_cross_mh_vars.values():
-                v.set(False)
-            for v in batch_cross_av_vars.values():
-                v.set(False)
 
         ttk.Button(b_row2, text="→ 应用到目标行", command=_apply_batch).pack(side='right')
 
@@ -1247,20 +1161,29 @@ class BridgeAppStep4:
                 for pe in rd['pp_widgets']:
                     if pe.get('is_default', True):
                         continue
+                    adv = pe['adv_state']
+                    is_multi = adv.get('multi_mode', False)
+                    fb = adv.get('fallback', {})
                     try:
-                        st = int(pe['st_var'].get() or 0)
-                        sl = int(pe['sl_var'].get() or 13)
-                        ft = int(pe['ft_var'].get() or 0)
-                        fl = int(pe['fl_var'].get() or 13)
-                    except ValueError:
+                        if is_multi:
+                            st = int(fb.get('success_tricks', 0))
+                            sl = int(fb.get('success_losers', 0))
+                            ft = 0
+                            fl = 0
+                        else:
+                            st = int(pe['st_var'].get() or 0)
+                            sl = int(pe['sl_var'].get() or 13)
+                            ft = int(pe['ft_var'].get() or 0)
+                            fl = int(pe['fl_var'].get() or 13)
+                    except (ValueError, TypeError):
                         messagebox.showerror("错误", "赢墩/输墩数必须是整数")
                         return
-                    adv = pe['adv_state']
                     raw_groups = adv.get('cond_groups') or [{
                         'suit_len_min': adv.get('suit_len_min', 0),
                         'suit_len_max': adv.get('suit_len_max', 13),
                         'must_have': adv.get('must_have', set()),
                         'avoid': adv.get('avoid', set()),
+                        'result_tricks': None, 'result_losers': None,
                     }]
                     alt_list = [tuple(c) for c in adv.get('alt_suit_conds', [])]
                     cross_list = [(c[0], tuple(c[1]), tuple(c[2])) for c in adv.get('cross_honor_conds', [])]
@@ -1273,11 +1196,12 @@ class BridgeAppStep4:
                             avoid=frozenset(rg.get('avoid', set())),
                             alt_suit_conds=list(alt_list),
                             cross_honor_conds=[list(c) for c in cross_list],
+                            result_tricks=rg.get('result_tricks'),
+                            result_losers=rg.get('result_losers'),
                         ))
                     pp = PlayPattern(
                         pattern_id=f"{SUITS[suit]}-{hp.label}-{len(new_pps)}",
                         play_type=pe['type_var'].get(),
-                        lead_source=pe['lead_var'].get(),
                         cond_groups=cg_list,
                         group_expr=None,
                         success_tricks=st, success_losers=sl,

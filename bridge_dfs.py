@@ -383,10 +383,7 @@ def build_candidates_from_pps(hps, all_matched_pps_per_suit, default_pp_per_suit
             matched = [default_pp_per_suit[s]]
 
         for pp in matched:
-            cond_w = pp.adjusted_weight_factor(hps[s], hps_all=hps)
-            if cond_w < 0:
-                cond_w = 0.0
-            outcomes = pp._build_outcomes(cond_w)
+            outcomes = pp._build_outcomes(hps[s], hps_all=hps)
             cand = {'pp': pp, 'outcomes': outcomes}
             if outcomes:
                 cand['prob'] = outcomes[0]['prob']

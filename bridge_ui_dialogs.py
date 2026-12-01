@@ -993,7 +993,8 @@ class BridgeAppDialogs:
     def _open_pp_advanced_dialog(self, parent_row, suit, hp, adv_state, on_saved=None):
         win = tk.Toplevel(parent_row.winfo_toplevel())
         win.title(f"⚙️ 高级设置 — {SUITS[suit]} 打法")
-        win.geometry("560x500")
+        win.geometry("600x560")
+        win.minsize(480, 400)
         win.transient(parent_row.winfo_toplevel())
 
         nb = ttk.Notebook(win)
@@ -1001,6 +1002,8 @@ class BridgeAppDialogs:
 
         tab_self = ttk.Frame(nb, padding=6)
         nb.add(tab_self, text="📋 本花色条件（多组=或）")
+        tab_self.columnconfigure(0, weight=1)
+        tab_self.rowconfigure(2, weight=1)
 
         ttk.Label(tab_self, text=f"{SUITS[suit]} 北家(N): {format_suit_display(hp.honor_set, suit, hp.suit_len_N, hp.honor_set)}",
                   font=("", 10, "bold"), foreground='#006').grid(row=0, column=0, columnspan=6, sticky='w')
@@ -1021,9 +1024,30 @@ class BridgeAppDialogs:
                 'avoid': set(adv_state.get('avoid', set())),
             }]
 
-        groups_container = ttk.Frame(tab_self)
-        groups_container.grid(row=2, column=0, columnspan=6, sticky='nsew')
-        tab_self.columnconfigure(0, weight=1)
+        scroll_frame = ttk.Frame(tab_self)
+        scroll_frame.grid(row=2, column=0, columnspan=6, sticky='nsew')
+        scroll_frame.columnconfigure(0, weight=1)
+        scroll_frame.rowconfigure(0, weight=1)
+
+        canvas = tk.Canvas(scroll_frame, highlightthickness=0, borderwidth=0)
+        canvas.grid(row=0, column=0, sticky='nsew')
+        vsb = ttk.Scrollbar(scroll_frame, orient='vertical', command=canvas.yview)
+        vsb.grid(row=0, column=1, sticky='ns')
+        canvas.configure(yscrollcommand=vsb.set)
+
+        groups_container = ttk.Frame(canvas)
+        canvas_window = canvas.create_window((0, 0), window=groups_container, anchor='nw')
+
+        def _on_configure(_event=None):
+            canvas.configure(scrollregion=canvas.bbox('all'))
+            canvas.itemconfig(canvas_window, width=canvas.winfo_width())
+        groups_container.bind('<Configure>', _on_configure)
+        canvas.bind('<Configure>', _on_configure)
+
+        def _on_mousewheel(event):
+            canvas.yview_scroll(int(-event.delta / 120), 'units')
+        canvas.bind('<Enter>', lambda _e: canvas.bind_all('<MouseWheel>', _on_mousewheel))
+        canvas.bind('<Leave>', lambda _e: canvas.unbind_all('<MouseWheel>'))
 
         group_widgets = []
 
@@ -1101,9 +1125,20 @@ class BridgeAppDialogs:
             btn_bar.pack(fill='x', pady=(2, 0))
             ttk.Button(btn_bar, text="✕ 删除此组", width=12, command=_remove).pack(side='right')
 
+            res_row = ttk.Frame(gf)
+            res_row.pack(fill='x', pady=(4, 0))
+            ttk.Label(res_row, text="📌 命中此条件 → 结果", foreground='#2563eb').pack(side='left')
+            ttk.Label(res_row, text="赢墩:").pack(side='left', padx=(8, 0))
+            res_t_v = tk.StringVar(value=str(g_data.get('result_tricks', '')) if g_data.get('result_tricks') is not None else '')
+            ttk.Entry(res_row, textvariable=res_t_v, width=3).pack(side='left')
+            ttk.Label(res_row, text="输墩:").pack(side='left', padx=(8, 0))
+            res_l_v = tk.StringVar(value=str(g_data.get('result_losers', '')) if g_data.get('result_losers') is not None else '')
+            ttk.Entry(res_row, textvariable=res_l_v, width=3).pack(side='left')
+
             entry = {
                 'frame': gf, 'lmin': lmin_v, 'lmax': lmax_v,
                 'mh_vars': mh_vars, 'av_vars': av_vars,
+                'res_t': res_t_v, 'res_l': res_l_v,
                 'remove': _remove,
             }
             group_widgets.append(entry)
@@ -1119,7 +1154,7 @@ class BridgeAppDialogs:
             _build_group(groups_container, g, len(group_widgets))
 
         ttk.Button(tab_self, text="+ 添加条件组（OR）", command=_add_group_UI).grid(
-            row=3, column=0, columnspan=6, sticky='w', pady=4)
+            row=4, column=0, columnspan=6, sticky='w', pady=4)
 
         def _collect_groups():
             result = []
@@ -1133,11 +1168,35 @@ class BridgeAppDialogs:
                     return None
                 mh = {cid for cid, v in gw['mh_vars'].items() if v.get()}
                 av = {cid for cid, v in gw['av_vars'].items() if v.get()}
+                r_t = None
+                r_l = None
+                t_raw = gw['res_t'].get().strip()
+                l_raw = gw['res_l'].get().strip()
+                if t_raw or l_raw:
+                    try:
+                        r_t = int(t_raw) if t_raw else 0
+                        r_l = int(l_raw) if l_raw else 0
+                    except ValueError:
+                        messagebox.showerror("错误", "结果赢墩/输墩必须是整数")
+                        return None
                 result.append({
                     'suit_len_min': lmin, 'suit_len_max': lmax,
                     'must_have': mh, 'avoid': av,
+                    'result_tricks': r_t, 'result_losers': r_l,
                 })
             return result
+
+        fb_row = ttk.LabelFrame(tab_self, text="🛟 全不命中时（兜底结果）", padding=4)
+        fb_row.grid(row=3, column=0, columnspan=6, sticky='ew', pady=(6, 2))
+        fb_inner = ttk.Frame(fb_row)
+        fb_inner.pack(fill='x')
+        fb = adv_state.get('fallback', {})
+        ttk.Label(fb_inner, text="赢墩:").pack(side='left')
+        fb_st_v = tk.StringVar(value=str(fb.get('success_tricks', 0)))
+        ttk.Entry(fb_inner, textvariable=fb_st_v, width=3).pack(side='left')
+        ttk.Label(fb_inner, text="输墩:").pack(side='left', padx=(8, 0))
+        fb_sl_v = tk.StringVar(value=str(fb.get('success_losers', 0)))
+        ttk.Entry(fb_inner, textvariable=fb_sl_v, width=3).pack(side='left')
 
         tab_other = ttk.Frame(nb, padding=6)
         nb.add(tab_other, text="🔗 跨花色条件")
@@ -1260,6 +1319,19 @@ class BridgeAppDialogs:
                 adv_state['suit_len_max'] = groups_data[0]['suit_len_max']
                 adv_state['must_have'] = groups_data[0]['must_have']
                 adv_state['avoid'] = groups_data[0]['avoid']
+
+            is_multi = any(g.get('result_tricks') is not None for g in groups_data)
+            adv_state['multi_mode'] = is_multi
+            try:
+                fb_st = int(fb_st_v.get() or 0)
+                fb_sl = int(fb_sl_v.get() or 0)
+            except ValueError:
+                messagebox.showerror("错误", "兜底输赢墩必须是整数")
+                return
+            adv_state['fallback'] = {
+                'success_tricks': fb_st, 'success_losers': fb_sl,
+                'fail_tricks': 0, 'fail_losers': 0,
+            }
 
             adv_state['alt_suit_conds'] = []
             for row in alt_rows:

@@ -303,17 +303,22 @@ def enumerate_north_honor_patterns(excluded_S, suit, suit_len_N,
 
 class CondGroup:
     __slots__ = ('suit_len_min', 'suit_len_max', 'must_have', 'avoid',
-                 'alt_suit_conds', 'cross_honor_conds')
+                 'alt_suit_conds', 'cross_honor_conds',
+                 'result_tricks', 'result_losers', 'result_name')
 
     def __init__(self, suit_len_min=0, suit_len_max=None,
                  must_have=frozenset(), avoid=frozenset(),
-                 alt_suit_conds=None, cross_honor_conds=None):
+                 alt_suit_conds=None, cross_honor_conds=None,
+                 result_tricks=None, result_losers=None, result_name=None):
         self.suit_len_min = suit_len_min
         self.suit_len_max = suit_len_max
         self.must_have = frozenset(must_have)
         self.avoid = frozenset(avoid)
         self.alt_suit_conds = alt_suit_conds or []
         self.cross_honor_conds = cross_honor_conds or []
+        self.result_tricks = result_tricks
+        self.result_losers = result_losers
+        self.result_name = result_name
 
     def matches_self(self, hp):
         for cid in self.avoid:
@@ -409,7 +414,7 @@ class PlayPattern:
         '_hp_key',
     )
 
-    def __init__(self, pattern_id, play_type, lead_source,
+    def __init__(self, pattern_id, play_type, lead_source=None,
                  suit_len_min=0, suit_len_max=None,
                  must_have=frozenset(), avoid=frozenset(),
                  alt_suit_conds=None, cross_honor_conds=None,
@@ -445,7 +450,58 @@ class PlayPattern:
             ]
         self._hp_key = _hp_key
 
-    def _build_outcomes(self, cond_w):
+    @property
+    def is_multi_outcome(self):
+        return any(cg.result_tricks is not None for cg in self.cond_groups)
+
+    def _build_outcomes(self, hp, hps_all=None):
+        if self.is_multi_outcome:
+            return self._build_multi_outcomes(hp, hps_all)
+        return self._build_legacy_outcomes(hp, hps_all)
+
+    def _build_multi_outcomes(self, hp, hps_all):
+        fallback_t = self.fail_tricks
+        fallback_l = self.fail_losers
+        weight_sum = 0.0
+        outcomes = []
+        for cg in self.cond_groups:
+            if cg.result_tricks is None:
+                continue
+            if not cg.matches_self(hp):
+                continue
+            if hps_all is not None and not cg.cross_check(hps_all):
+                continue
+            w = cg.weight_factor(hp, hps_all)
+            if w <= 0:
+                continue
+            weight_sum += w
+            outcomes.append({
+                'prob': w,
+                'tricks': cg.result_tricks,
+                'losers': cg.result_losers,
+            })
+        if weight_sum < 1.0:
+            outcomes.append({
+                'prob': max(0.0, 1.0 - weight_sum),
+                'tricks': fallback_t,
+                'losers': fallback_l,
+            })
+        elif weight_sum > 1.0:
+            factor = 1.0 / weight_sum
+            for o in outcomes:
+                o['prob'] *= factor
+        if not outcomes:
+            outcomes.append({
+                'prob': 1.0,
+                'tricks': fallback_t,
+                'losers': fallback_l,
+            })
+        return outcomes
+
+    def _build_legacy_outcomes(self, hp, hps_all):
+        cond_w = self.adjusted_weight_factor(hp, hps_all=hps_all)
+        if cond_w < 0:
+            cond_w = 0.0
         outcomes = []
         total_share = sum(o.get('prob_share', 1.0) for o in self.outcomes_spec)
         if total_share <= 0:
@@ -477,12 +533,6 @@ class PlayPattern:
         return any(g.cross_check(hps_all) for g in self.cond_groups)
 
     def adjusted_weight_factor(self, hp, hps_all=None):
-        if self.lead_source == '被首攻':
-            lead_f = hp.lead_in_p
-        elif self.lead_source == '不被首攻':
-            lead_f = max(0.0, 1.0 - hp.lead_in_p)
-        else:
-            lead_f = 1.0
         w = 0.0
         for g in self.cond_groups:
             if not g.matches_self(hp):
@@ -490,7 +540,7 @@ class PlayPattern:
             if hps_all is not None and not g.cross_check(hps_all):
                 continue
             w += g.weight_factor(hp, hps_all)
-        return w * lead_f
+        return w
 
 
 def _honor_labels(patterns):
@@ -561,7 +611,6 @@ def _make_default_play_pattern(hp):
     return PlayPattern(
         pattern_id=f"default-{SUITS[hp.suit]}",
         play_type="大牌顶张",
-        lead_source="不限",
         success_tricks=tricks,
         success_losers=losers,
         fail_tricks=tricks,
@@ -928,12 +977,13 @@ def _pp_signature(pp):
     for cg in pp.cond_groups:
         must_text = tuple(sorted(card_text(c) for c in cg.must_have))
         avoid_text = tuple(sorted(card_text(c) for c in cg.avoid))
-        cg_sigs.append((cg.suit_len_min, cg.suit_len_max, must_text, avoid_text))
+        cg_sigs.append((cg.suit_len_min, cg.suit_len_max, must_text, avoid_text,
+                        cg.result_tricks, cg.result_losers))
     os_sig = tuple(
         tuple(o.get(k) for k in ('name', 'tricks', 'losers', 'prob_share'))
         for o in pp.outcomes_spec
     )
-    return (pp.play_type, pp.lead_source,
+    return (pp.play_type,
             pp.success_tricks, pp.success_losers,
             pp.fail_tricks, pp.fail_losers,
             os_sig,

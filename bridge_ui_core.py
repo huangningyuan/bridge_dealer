@@ -1236,6 +1236,9 @@ class BridgeAppCore:
                         'avoid': sorted(card_text(c) for c in g.avoid),
                         'alt_suit_conds': [list(c) for c in g.alt_suit_conds],
                         'cross_honor_conds': [[c[0], list(c[1]), list(c[2])] for c in g.cross_honor_conds],
+                        'result_tricks': g.result_tricks,
+                        'result_losers': g.result_losers,
+                        'result_name': g.result_name,
                     })
                 sp_list.append({
                     'play_type': pp.play_type,
@@ -1452,6 +1455,9 @@ class BridgeAppCore:
                         avoid=av,
                         alt_suit_conds=[list(c) for c in cg_raw.get('alt_suit_conds', [])],
                         cross_honor_conds=[[c[0], list(c[1]), list(c[2])] for c in cg_raw.get('cross_honor_conds', [])],
+                        result_tricks=cg_raw.get('result_tricks'),
+                        result_losers=cg_raw.get('result_losers'),
+                        result_name=cg_raw.get('result_name'),
                     ))
                 if not cg_list:
                     mh_old = frozenset()
@@ -1471,6 +1477,8 @@ class BridgeAppCore:
                         suit_len_max=sp.get('suit_len_max'),
                         must_have=mh_old,
                         avoid=av_old,
+                        result_tricks=None,
+                        result_losers=None,
                     )]
                 hp_key_raw = sp.get('_hp_key')
                 if hp_key_raw is None:
