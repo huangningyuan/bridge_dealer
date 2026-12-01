@@ -470,12 +470,12 @@ class BridgeAppDialogs:
             ttk.Label(ns_frame, text="南家:", foreground='#a40', font=('', 12)).grid(row=1, column=0, sticky='e')
             ttk.Label(ns_frame, text='  '.join(south_full), font=('Consolas', 12)).grid(row=1, column=1, sticky='w')
 
-            txt = tk.Text(frame, height=14, wrap='none', font=('Consolas', 10),
+            txt = tk.Text(frame, height=16, wrap='none', font=('Consolas', 12),
                           bg='#fafafa', relief='solid', bd=1,
-                          tabs=(80, 180, 260, 340, 420))
+                          tabs=(96, 216, 312, 408, 504))
             txt.tag_configure('ok', foreground='#064')
             txt.tag_configure('fail', foreground='#a33')
-            txt.tag_configure('h', foreground='#000', font=('Consolas', 10, 'bold'))
+            txt.tag_configure('h', foreground='#000', font=('Consolas', 12, 'bold'))
             txt.pack(fill='x', padx=4, pady=4)
 
             header = f"{'':>4}\t打法\t成功概率\t节点成功率\t剩余T/L\t→ 分支\n"
