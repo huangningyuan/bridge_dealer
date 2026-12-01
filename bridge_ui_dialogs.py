@@ -371,11 +371,8 @@ class BridgeAppDialogs:
         win.transient(self.root)
         win.grab_set()
 
-        hdr = (f"mask={mask:0{len(self.groups or [])}b}  最优成功率 = {overall_rate:.2f}%\n"
-               f"北家持牌总权重 = {mask_w:,.0f}   "
-               f"该 mask 下共 {len(tree_entries)} 种不同持牌组合")
-        ttk.Label(win, text=hdr, font=("", 12, "bold"), foreground='#064',
-                  justify='left', wraplength=1060).pack(padx=16, pady=(12, 6), anchor='w')
+        from bridge_dfs import build_optimal_decision_tree
+        from bridge_cards import card_text
 
         canvas = tk.Canvas(win, highlightthickness=0)
         scroll = ttk.Scrollbar(win, orient='vertical', command=canvas.yview)
@@ -406,6 +403,22 @@ class BridgeAppDialogs:
             if root is None:
                 continue
             normalized.append((root, north_hs, tot_w))
+
+        from bridge_auto import serialize_tree
+        merged = {}
+        for root, north_hs, tot_w in normalized:
+            tree_key = (str(serialize_tree(root)), round(root.get('node_rate', 0), 10))
+            if tree_key not in merged:
+                merged[tree_key] = (root, north_hs, 0.0)
+            _, _, w0 = merged[tree_key]
+            merged[tree_key] = (root, north_hs, w0 + tot_w)
+        normalized = list(merged.values())
+
+        hdr = (f"mask={mask:0{len(self.groups or [])}b}  最优成功率 = {overall_rate:.2f}%\n"
+               f"北家持牌总权重 = {mask_w:,.0f}   "
+               f"该 mask 下共 {len(normalized)} 种不同打法场景")
+        ttk.Label(win, text=hdr, font=("", 12, "bold"), foreground='#064',
+                  justify='left', wraplength=1060).pack(padx=16, pady=(12, 6), anchor='w')
 
         for ei, (root, north_hs, tot_w) in enumerate(normalized):
 

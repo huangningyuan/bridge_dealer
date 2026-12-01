@@ -658,14 +658,14 @@ def _cross_combine_direct(all_results, play_patterns_by_suit,
                 hit_mask=mask, mask_set=frozenset({mask}),
                 west_hcp_target=west_hcp_target,
             )
-            hps.append(hp)
+            hps.append(hps)
 
         filtered_pps = []
         for s in range(4):
             fh = suit_focus_honors[s]
             focus_hs = hps[s].honor_set & fh if fh else frozenset()
-            hs_tuple = tuple(sorted(focus_hs))
-            matched = [pp for pp in play_patterns_by_suit[s] if pp._hp_key is not None and pp._hp_key == hs_tuple]
+            hs_tuple_sorted = tuple(sorted(focus_hs))
+            matched = [pp for pp in play_patterns_by_suit[s] if pp._hp_key is not None and pp._hp_key == hs_tuple_sorted]
             if not matched:
                 matched = [_make_default_play_pattern(hps[s])]
             valid = [pp for pp in matched if pp.cross_check(hps)]
