@@ -1069,6 +1069,25 @@ class BridgeAppDialogs:
                     btn.config(state='disabled')
                 btn.pack(side='left')
 
+            for cid in mh_vars:
+                def _mk_w_trace(c):
+                    def _trace(*_):
+                        if mh_vars[c].get():
+                            av_vars[c].set(False)
+                    return _trace
+                mh_vars[cid].trace_add('write', _mk_w_trace(cid))
+            for cid in av_vars:
+                def _mk_e_trace(c):
+                    def _trace(*_):
+                        if av_vars[c].get():
+                            mh_vars[c].set(False)
+                    return _trace
+                av_vars[cid].trace_add('write', _mk_e_trace(cid))
+
+            for cid in list(mh_vars.keys()):
+                if mh_vars[cid].get() and cid in av_vars and av_vars[cid].get():
+                    av_vars[cid].set(False)
+
             def _remove():
                 if len(group_widgets) <= 1:
                     messagebox.showinfo("提示", "至少保留一个条件组")
@@ -1158,30 +1177,59 @@ class BridgeAppDialogs:
             r.pack(fill='x', pady=2)
             suit_combo = ttk.Combobox(r, values=[SUITS[s] for s in range(4) if s != suit], width=4, state='readonly')
             suit_combo.pack(side='left')
+
             ttk.Label(r, text="必须有:").pack(side='left', padx=(4, 0))
             mh_row = ttk.Frame(r)
             mh_row.pack(side='left', padx=2)
-            mh_v = {}
-            for rank in HONOR_RANKS:
-                cs = SUITS.index(suit_combo.get()) if suit_combo.get() else -1
-                cid = card_id(cs, rank) if cs >= 0 else -1
-                lbl = RANK_LABELS[rank]
-                v = tk.BooleanVar(value=False)
-                if cs >= 0:
-                    mh_v[cid] = v
-                ttk.Checkbutton(mh_row, text=lbl, variable=v).pack(side='left')
             ttk.Label(r, text="不能有:").pack(side='left', padx=(8, 0))
             av_row = ttk.Frame(r)
             av_row.pack(side='left', padx=2)
-            av_v = {}
-            for rank in HONOR_RANKS:
+
+            def _build_honor_checks():
+                for w in mh_row.winfo_children() + av_row.winfo_children():
+                    w.destroy()
                 cs = SUITS.index(suit_combo.get()) if suit_combo.get() else -1
-                cid = card_id(cs, rank) if cs >= 0 else -1
-                lbl = RANK_LABELS[rank]
-                v = tk.BooleanVar(value=False)
-                if cs >= 0:
-                    av_v[cid] = v
-                ttk.Checkbutton(av_row, text=lbl, variable=v).pack(side='left')
+                mh_v.clear()
+                av_v.clear()
+                for rank in HONOR_RANKS:
+                    cid = card_id(cs, rank) if cs >= 0 else -1
+                    lbl = RANK_LABELS[rank]
+                    v = tk.BooleanVar(value=False)
+                    if cs >= 0:
+                        mh_v[cid] = v
+                    ttk.Checkbutton(mh_row, text=lbl, variable=v).pack(side='left')
+                for rank in HONOR_RANKS:
+                    cid = card_id(cs, rank) if cs >= 0 else -1
+                    lbl = RANK_LABELS[rank]
+                    v = tk.BooleanVar(value=False)
+                    if cs >= 0:
+                        av_v[cid] = v
+                    ttk.Checkbutton(av_row, text=lbl, variable=v).pack(side='left')
+                for cid in mh_v:
+                    if cid in av_v:
+                        def _mk_w_trace(c):
+                            def _trace(*_):
+                                if mh_v[c].get():
+                                    av_v[c].set(False)
+                            return _trace
+                        mh_v[cid].trace_add('write', _mk_w_trace(cid))
+                for cid in av_v:
+                    if cid in mh_v:
+                        def _mk_e_trace(c):
+                            def _trace(*_):
+                                if av_v[c].get():
+                                    mh_v[c].set(False)
+                            return _trace
+                        av_v[cid].trace_add('write', _mk_e_trace(cid))
+                for cid in list(mh_v.keys()):
+                    if mh_v[cid].get() and cid in av_v and av_v[cid].get():
+                        av_v[cid].set(False)
+
+            mh_v = {}
+            av_v = {}
+            _build_honor_checks()
+            suit_combo.bind('<<ComboboxSelected>>', lambda _e: _build_honor_checks())
+
             ttk.Button(r, text="✕", width=2, command=r.destroy).pack(side='left', padx=6)
             cross_rows.append({
                 'frame': r, 'suit_var': suit_combo,

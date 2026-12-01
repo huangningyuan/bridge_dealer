@@ -947,20 +947,16 @@ class BridgeAppStep4:
                 ppw.append(entry)
                 return entry
 
-            def _count_top_honors(hp_for_top):
-                combined = set(mine_in_suit) | hp_for_top.honor_set
-                count = 0
-                for rank in range(5):
-                    cid = card_id(suit, rank)
-                    if cid in combined:
-                        count += 1
-                    else:
-                        break
-                suit_in_S = sum(1 for c in self.excluded if suit_of(c) == suit)
-                max_NS = max(hp_for_top.suit_len_N, suit_in_S)
-                if count > hp_for_top.suit_out:
-                    return max_NS
-                return min(count, max_NS)
+            def _fill_default_top(pe, hp_for_top):
+                pp = _make_default_play_pattern(hp_for_top)
+                pe['_suspend_trace'] = True
+                pe['type_var'].set(pp.play_type)
+                pe['lead_var'].set(pp.lead_source)
+                pe['st_var'].set(str(pp.success_tricks))
+                pe['sl_var'].set(str(pp.success_losers))
+                pe['ft_var'].set(str(pp.fail_tricks))
+                pe['fl_var'].set(str(pp.fail_losers))
+                pe['_suspend_trace'] = False
 
             _add_pp_row()
             hs_tuple = tuple(sorted(hp.honor_set))
@@ -994,17 +990,7 @@ class BridgeAppStep4:
                     pe['is_default'] = False
                 row_covered = True
             else:
-                top_count = _count_top_honors(hp)
-                if top_count > 0:
-                    pe = pp_widgets[0]
-                    pe['_suspend_trace'] = True
-                    pe['type_var'].set('大牌顶张')
-                    pe['lead_var'].set('不限')
-                    pe['st_var'].set(str(top_count))
-                    pe['sl_var'].set('0')
-                    pe['ft_var'].set(str(top_count))
-                    pe['fl_var'].set('0')
-                    pe['_suspend_trace'] = False
+                _fill_default_top(pp_widgets[0], hp)
                 row_covered = False
 
             plus_btn[0] = ttk.Button(pp_frame, text="+", width=2)
@@ -1301,7 +1287,7 @@ class BridgeAppStep4:
                     new_pps.append(pp)
             hs_keys_with_top = set()
             for pp in new_pps:
-                if pp.play_type == '大牌顶张' and pp.success_losers == 0:
+                if pp.play_type == '大牌顶张':
                     hs_keys_with_top.add(pp._hp_key)
             for rd in row_data:
                 hp = rd['hp']
@@ -1311,7 +1297,9 @@ class BridgeAppStep4:
                 default_pp = _make_default_play_pattern(hp)
                 default_pp.pattern_id = f"{SUITS[suit]}-default-{len(new_pps)}"
                 new_pps.append(default_pp)
-            self.suit_play_patterns[suit] = new_pps
+            edited_keys = {tuple(sorted(rd['hp'].honor_set)) for rd in row_data}
+            kept_pps = [pp for pp in self.suit_play_patterns[suit] if pp._hp_key not in edited_keys]
+            self.suit_play_patterns[suit] = kept_pps + new_pps
             self._mark_dirty()
             if on_saved:
                 on_saved()

@@ -501,26 +501,46 @@ class Scenario:
 
 
 def _make_default_play_pattern(hp):
-    mine = frozenset(c for c in hp.excluded_S if suit_of(c) == hp.suit)
-    combined = mine | hp.honor_set
+    south_suit = [c for c in hp.excluded_S if suit_of(c) == hp.suit]
+    south_len = len(south_suit)
+    combined_ranks = set()
+    for c in hp.honor_set:
+        r = rank_of(c)
+        if r < 5:
+            combined_ranks.add(r)
+    for c in south_suit:
+        r = rank_of(c)
+        if r < 5:
+            combined_ranks.add(r)
     top_count = 0
     for rank in range(5):
-        if card_id(hp.suit, rank) in combined:
+        if rank in combined_ranks:
             top_count += 1
         else:
             break
-    if top_count >= hp.suit_out:
-        tricks = hp.suit_len_N
+    if 0 in combined_ranks:
+        if top_count >= hp.suit_out:
+            tricks = max(hp.suit_len_N, south_len)
+        else:
+            tricks = min(top_count, max(hp.suit_len_N, south_len))
+        losers = 0
     else:
-        tricks = top_count
+        ew_top_count = 0
+        for rank in range(5):
+            if rank not in combined_ranks:
+                ew_top_count += 1
+            else:
+                break
+        tricks = 0
+        losers = min(ew_top_count, min(hp.suit_len_N, south_len))
     return PlayPattern(
-        pattern_id=f"default-{SUITS[hp.suit]}-{top_count}",
-        play_type="大牌顶张" if top_count > 0 else "默认",
+        pattern_id=f"default-{SUITS[hp.suit]}",
+        play_type="大牌顶张",
         lead_source="不限",
         success_tricks=tricks,
-        success_losers=0,
+        success_losers=losers,
         fail_tricks=tricks,
-        fail_losers=0,
+        fail_losers=losers,
         _hp_key=tuple(sorted(hp.honor_set)),
     )
 
@@ -549,7 +569,7 @@ def cross_combine(four_suit_patterns, play_patterns_by_suit,
             hs_tuple = tuple(sorted(hp.honor_set))
             key_matched = [pp for pp in pps if pp._hp_key is not None and pp._hp_key == hs_tuple]
             if key_matched:
-                has_top = any(pp.play_type == '大牌顶张' and pp.success_losers == 0 for pp in key_matched)
+                has_top = any(pp.play_type == '大牌顶张' for pp in key_matched)
                 if not has_top:
                     key_matched.append(_make_default_play_pattern(hp))
                 filtered.append((hp, key_matched))
@@ -559,7 +579,7 @@ def cross_combine(four_suit_patterns, play_patterns_by_suit,
                 if any(cg.matches_self(hp) for cg in pp.cond_groups):
                     loose.append(pp)
             if loose:
-                has_top = any(pp.play_type == '大牌顶张' and pp.success_losers == 0 for pp in loose)
+                has_top = any(pp.play_type == '大牌顶张' for pp in loose)
                 if not has_top:
                     loose.append(_make_default_play_pattern(hp))
                 filtered.append((hp, loose))
@@ -672,18 +692,12 @@ def _cross_combine_direct(all_results, play_patterns_by_suit,
             focus_hs = hps[s].honor_set & fh if fh else frozenset()
             hs_tuple_sorted = tuple(sorted(focus_hs))
             matched = [pp for pp in play_patterns_by_suit[s] if pp._hp_key is not None and pp._hp_key == hs_tuple_sorted]
-            if not matched:
-                matched = [_make_default_play_pattern(hps[s])]
-            else:
-                has_top = any(pp.play_type == '大牌顶张' and pp.success_losers == 0 for pp in matched)
-                if not has_top:
-                    matched.append(_make_default_play_pattern(hps[s]))
             valid = [pp for pp in matched if pp.cross_check(hps)]
             if not valid:
                 valid = [_make_default_play_pattern(hps[s])]
             else:
-                has_top_v = any(pp.play_type == '大牌顶张' and pp.success_losers == 0 for pp in valid)
-                if not has_top_v:
+                has_top = any(pp.play_type == '大牌顶张' for pp in valid)
+                if not has_top:
                     valid.append(_make_default_play_pattern(hps[s]))
             filtered_pps.append(valid)
 
