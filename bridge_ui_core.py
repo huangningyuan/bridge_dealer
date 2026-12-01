@@ -1638,6 +1638,7 @@ class BridgeAppCore:
             with open(path, 'r', encoding='utf-8') as f:
                 data = json.load(f)
             self._restore_inputs(data)
+            self._mark_dirty()
             messagebox.showinfo("成功", f"已加载\n{path}")
         except Exception as ex:
             messagebox.showerror("加载失败", str(ex))
