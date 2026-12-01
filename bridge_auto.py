@@ -658,7 +658,7 @@ def _cross_combine_direct(all_results, play_patterns_by_suit,
                 hit_mask=mask, mask_set=frozenset({mask}),
                 west_hcp_target=west_hcp_target,
             )
-            hps.append(hps)
+            hps.append(hp)
 
         filtered_pps = []
         for s in range(4):
