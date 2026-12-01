@@ -674,17 +674,26 @@ def _cross_combine_direct(all_results, play_patterns_by_suit,
             filtered_pps.append(valid)
 
         try:
-            from bridge_dfs import build_candidates_from_pps, expand_decision_tree
+            from bridge_dfs import build_candidates_from_pps, build_optimal_decision_tree
             cands = build_candidates_from_pps(hps, filtered_pps)
             mask_trees[mask].append((hps, cands, tot_w))
-            leaves = expand_decision_tree(cands, target_tricks, target_losers)
-            for leaf in leaves:
-                sc = Scenario(hps, leaf['pps'], leaf['prob'], base_weight=tot_w)
-                sc.total_tricks_s = leaf['total_tricks']
-                sc.total_losers_s = leaf['total_losers']
-                sc.success = leaf['success']
-                sc.hit_mask = mask
-                all_scenarios.append(sc)
+            root = build_optimal_decision_tree(cands, target_tricks, target_losers)
+            if root is None or root.get('is_leaf'):
+                continue
+            best_rate = root['node_rate']
+            pp_by_suit = [None] * 4
+            node = root
+            while node and not node.get('is_leaf'):
+                pp_by_suit[node['suit']] = node['pp']
+                node = node.get('success_child') or node.get('fail_child')
+            if any(p is None for p in pp_by_suit):
+                for s in range(4):
+                    if pp_by_suit[s] is None and cands[s]:
+                        pp_by_suit[s] = cands[s][0]['pp']
+            sc = Scenario(hps, tuple(pp_by_suit), best_rate, base_weight=tot_w)
+            sc.success = best_rate > 0
+            sc.hit_mask = mask
+            all_scenarios.append(sc)
         except Exception:
             pass
 
@@ -695,17 +704,24 @@ def _build_scenarios(hps, active_pps, indices, base_weight,
                      target_tricks, target_losers):
     pps_per_suit = [active_pps[s][indices[s]] for s in range(4)]
     try:
-        from bridge_dfs import build_candidates_from_pps, expand_decision_tree
+        from bridge_dfs import build_candidates_from_pps, build_optimal_decision_tree
         cands = build_candidates_from_pps(hps, pps_per_suit)
-        leaves = expand_decision_tree(cands, target_tricks, target_losers)
-        scenarios = []
-        for leaf in leaves:
-            sc = Scenario(hps, leaf['pps'], leaf['prob'], base_weight=base_weight)
-            sc.total_tricks_s = leaf['total_tricks']
-            sc.total_losers_s = leaf['total_losers']
-            sc.success = leaf['success']
-            scenarios.append(sc)
-        return scenarios
+        root = build_optimal_decision_tree(cands, target_tricks, target_losers)
+        if root is None or root.get('is_leaf'):
+            return []
+        best_rate = root['node_rate']
+        pp_by_suit = [None] * 4
+        node = root
+        while node and not node.get('is_leaf'):
+            pp_by_suit[node['suit']] = node['pp']
+            node = node.get('success_child') or node.get('fail_child')
+        if any(p is None for p in pp_by_suit):
+            for s in range(4):
+                if pp_by_suit[s] is None and cands[s]:
+                    pp_by_suit[s] = cands[s][0]['pp']
+        sc = Scenario(hps, tuple(pp_by_suit), best_rate, base_weight=base_weight)
+        sc.success = best_rate > 0
+        return [sc]
     except Exception:
         return []
 
@@ -816,38 +832,30 @@ def _pp_signature(pp):
 
 
 def aggregate_scenarios_by_mask(scenarios):
-    hp_base_weights = {}
-    mask_dfs_succ = {}
-    mask_dfs_total = {}
+    mask_w = {}
+    mask_rate_num = {}
     mask_pp_groups = {}
 
     for sc in scenarios:
         m = sc.hit_mask
-        hp_key = tuple(tuple(sorted(hp.honor_set)) for hp in sc.patterns)
-        hp_base_weights[(m, hp_key)] = sc.base_weight
-        mask_dfs_succ[m] = mask_dfs_succ.get(m, 0.0) + (sc.dfs_prob if sc.success else 0.0)
-        mask_dfs_total[m] = mask_dfs_total.get(m, 0.0) + sc.dfs_prob
+        bw = sc.base_weight
+        mask_w[m] = mask_w.get(m, 0.0) + bw
+        mask_rate_num[m] = mask_rate_num.get(m, 0.0) + sc.dfs_prob * bw
 
         pp_sigs = tuple(_pp_signature(pp) for pp in sc.play_patterns)
         g = mask_pp_groups.setdefault(m, {}).setdefault(pp_sigs, {
-            'dfs_succ': 0.0, 'dfs_total': 0.0, 'pps': sc.play_patterns,
+            'rate_num': 0.0, 'w_sum': 0.0, 'pps': sc.play_patterns,
         })
-        g['dfs_total'] += sc.dfs_prob
-        if sc.success:
-            g['dfs_succ'] += sc.dfs_prob
-
-    mask_w = {}
-    for (m, hp_key), bw in hp_base_weights.items():
-        mask_w[m] = mask_w.get(m, 0.0) + bw
+        g['rate_num'] += sc.dfs_prob * bw
+        g['w_sum'] += bw
 
     result = []
-    for m in mask_dfs_total:
-        dfs_rate = (mask_dfs_succ[m] / mask_dfs_total[m] * 100.0
-                    if mask_dfs_total[m] > 0 else 0.0)
+    for m in mask_w:
+        dfs_rate = (mask_rate_num[m] / mask_w[m] * 100.0) if mask_w[m] > 0 else 0.0
 
         best = None
         for pp_sigs, g in mask_pp_groups.get(m, {}).items():
-            gr = g['dfs_succ'] / g['dfs_total'] * 100.0 if g['dfs_total'] > 0 else 0.0
+            gr = g['rate_num'] / g['w_sum'] * 100.0 if g['w_sum'] > 0 else 0.0
             if best is None or gr > best['rate']:
                 best = {'rate': gr, 'pp_sigs': pp_sigs, 'pps': g['pps']}
 
@@ -856,9 +864,7 @@ def aggregate_scenarios_by_mask(scenarios):
             'rate': dfs_rate,
             'best_rate': best['rate'] if best else dfs_rate,
             'best_pps': best['pps'] if best else None,
-            'mask_w': mask_w.get(m, 0.0),
-            'dfs_succ': mask_dfs_succ[m],
-            'dfs_total': mask_dfs_total[m],
+            'mask_w': mask_w[m],
         })
     result.sort(key=lambda x: x['mask'])
     return result
