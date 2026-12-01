@@ -1389,6 +1389,7 @@ class BridgeAppStep4:
         self._auto_target_losers = target_losers
         self._auto_success_pct = total_pct
         self._auto_mask_trees = mask_trees
+        self._auto_north_shape = shape_N
 
         self.atoms = atoms
         self.mask_samples = mask_samples
@@ -1475,6 +1476,7 @@ class BridgeAppStep4:
                 'contract': self._auto_contract,
                 'target_tricks': self._auto_target_tricks,
                 'target_losers': self._auto_target_losers,
+                'north_shape': list(getattr(self, '_auto_north_shape', [])),
                 'overall_rate': round(self._auto_success_pct, 4),
                 'mask_rates': {str(k): {
                     'rate': round(v['rate'], 4),
@@ -1494,6 +1496,7 @@ class BridgeAppStep4:
             self._auto_contract = data.get('contract', '')
             self._auto_target_tricks = data.get('target_tricks', 0)
             self._auto_target_losers = data.get('target_losers', 0)
+            self._auto_north_shape = data.get('north_shape', [])
             self._auto_success_pct = data.get('overall_rate', 0)
             self._auto_mask_rates = {}
             for k, v in data.get('mask_rates', {}).items():
@@ -1505,7 +1508,6 @@ class BridgeAppStep4:
                 for e in entries:
                     restored.append({
                         'north_hs': e.get('north_hs', [[], [], [], []]),
-                        'north_sl': e.get('north_sl', [0, 0, 0, 0]),
                         'weight': e.get('weight', 0),
                         'tree': deserialize_tree(e.get('tree')),
                     })

@@ -763,13 +763,10 @@ def build_tree_entries_for_json(mask_trees, target_tricks, target_losers):
         for hps, cands, tot_w in entries:
             root = build_optimal_decision_tree(cands, target_tricks, target_losers)
             hs_list = []
-            sl_list = []
             for s in range(4):
                 hs_list.append(sorted(hps[s].honor_set))
-                sl_list.append(hps[s].suit_len_N)
             mask_entries.append({
                 'north_hs': hs_list,
-                'north_sl': sl_list,
                 'weight': int(tot_w),
                 'tree': serialize_tree(root) if root else None,
             })

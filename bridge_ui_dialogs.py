@@ -387,11 +387,11 @@ class BridgeAppDialogs:
         scroll.pack(side='right', fill='y', pady=4)
 
         normalized = []
+        top_sl = getattr(self, '_auto_north_shape', None) or []
         for entry in tree_entries:
             if isinstance(entry, dict):
                 root = entry.get('tree')
                 north_hs = entry.get('north_hs', [[], [], [], []])
-                north_sl = entry.get('north_sl', [0, 0, 0, 0])
                 tot_w = entry.get('weight', 0)
             else:
                 try:
@@ -399,14 +399,15 @@ class BridgeAppDialogs:
                     root = build_optimal_decision_tree(
                         cands, self._auto_target_tricks, self._auto_target_losers)
                     north_hs = [sorted(hps[s].honor_set) for s in range(4)]
-                    north_sl = [hps[s].suit_len_N for s in range(4)]
+                    if not top_sl:
+                        top_sl = [hps[s].suit_len_N for s in range(4)]
                 except Exception:
                     continue
             if root is None:
                 continue
-            normalized.append((root, north_hs, north_sl, tot_w))
+            normalized.append((root, north_hs, tot_w))
 
-        for ei, (root, north_hs, north_sl, tot_w) in enumerate(normalized):
+        for ei, (root, north_hs, tot_w) in enumerate(normalized):
 
             frame = ttk.LabelFrame(inner, padding=8)
             frame.pack(fill='x', padx=6, pady=6)
@@ -414,7 +415,7 @@ class BridgeAppDialogs:
             hs_parts = []
             for s in range(4):
                 hs = [card_text(c) for c in north_hs[s]]
-                sl = north_sl[s]
+                sl = top_sl[s] if s < len(top_sl) else len(hs)
                 hs_parts.append(f"{SUITS[s]}({sl}):{''.join(hs) if hs else '—'}")
             hs_text = "  ".join(hs_parts)
 
@@ -432,7 +433,8 @@ class BridgeAppDialogs:
                 suit_cards = [cid for cid in range(52) if cid // 13 == s]
                 south_sorted = sorted([cid for cid in suit_cards if cid in self.excluded], key=rank_of)
                 north_sorted = sorted(list(north_hs[s]), key=rank_of)
-                unknown_count = north_sl[s] - len(north_hs[s])
+                sl = top_sl[s] if s < len(top_sl) else len(north_hs[s])
+                unknown_count = sl - len(north_hs[s])
                 if unknown_count > 0:
                     north_display = ''.join(RANKS[rank_of(c)] for c in north_sorted) + 'x' * unknown_count
                 else:
@@ -702,7 +704,8 @@ class BridgeAppDialogs:
         total_B = sum(ww for ml in self.mask_samples.values() for _, ww in ml)
         title = f"大牌示例 — {title_suffix}" if title_suffix else "大牌示例"
         extra = "覆盖 %d 个mask: %s" % (len(masks), ' ｜ '.join(hit_text_parts)) if hit_text_parts else ""
-        mask_for_step4 = next(iter(masks)) if len(masks) == 1 else None
+        auto_trees = getattr(self, '_auto_mask_trees', None) or {}
+        mask_for_step4 = next((m for m in sorted(masks) if m in auto_trees), None)
         n_vars = len(self.groups) if self.groups else None
         try:
             west_hcp_tgt = int(self.auto_west_hcp_var.get())
