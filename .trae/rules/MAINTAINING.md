@@ -12,7 +12,6 @@ bridge_ui_core.py     ← Mixin：Step0-3 构建、持久化、计算管线 _do_
 bridge_ui_step4.py    ← Mixin：Step4 合并规则、半自动分析、花色/打法配置（~1360行）
 bridge_ui_dialogs.py  ← Mixin：所有弹窗（样例窗口、公式计算器、对手分布表等）（~880行）
 bridge_probability.py ← 薄壳：多继承组合 BridgeApp(BridgeAppCore, Step4, Dialogs) + re-export（112行）
-test_engine.py        ← 单元测试（cards / logic / dist / auto 纯函数部分）
 build_exe.py          ← PyInstaller 打包脚本
 hands/
   default.json        ← 自动保存（每 600ms 防抖）
@@ -41,7 +40,7 @@ bridge_ui_dialogs   （依赖 cards/dist/auto/config）
 bridge_probability  （薄壳：import 全部 mixin + re-export 三个底层模块的 API）
 ```
 
-禁止 cards import logic，禁止 logic import dist，禁止 dist import UI 任何东西。跨模块测试用 `test_engine.py` 只测 cards / logic / dist / auto 纯函数部分。
+禁止 cards import logic，禁止 logic import dist，禁止 dist import UI 任何东西。跨模块逻辑下沉到底层模块（cards/logic/dist/auto），UI 层只调用 API。
 
 **Mixin 合并规则**：BridgeApp 通过多继承组合 BridgeAppCore → BridgeAppStep4 → BridgeAppDialogs。各 mixin 通过 `self.xxx` 跨 mixin 调用方法，IDE 静态分析会报"未解析引用"——这是正常现象，Python 运行时 MRO 会正确找到。
 
@@ -201,7 +200,7 @@ missing = used - imported - set(dir(__builtins__))
 
 5. **新模块函数**
    - [ ] 依赖方向合法（规则 K）
-   - [ ] 在 `test_engine.py` 加单元测试
+   - [ ] 如需验证，写一个临时脚本直接 import 调用跑通核心路径（放在项目根目录即删）
    - [ ] 更新 `API_REFERENCE.md` 中的签名说明
 
 6. **修改 / 切分 mixin 文件**
@@ -209,7 +208,48 @@ missing = used - imported - set(dir(__builtins__))
    - [ ] 用 py_compile 编译所有 9 个 .py 文件确认无语法错误
    - [ ] 用 `hasattr(app, method_name)` 对比切分前后的方法列表，确保零丢失
    - [ ] 逐个触发所有对话框入口点（`_open_auto_calc_dialog`, `_open_suit_dialog`, `_show_samples`, `_show_opponent_splits` 等），捕获 NameError
-   - [ ] 跑 `test_engine.py` 确认计算引擎输出不变
+7. **修改后通用验证（规则 N）**
+   - [ ] 跑 `python -m py_compile` 全部 9 个 .py 文件确认无语法错误
+   - [ ] 涉及纯函数逻辑（cards/logic/dist/auto）→ 写临时脚本 import 调用验证核心路径
+   - [ ] 涉及 UI 改动 → 打开 GUI 手动验证受影响的入口点
+   - [ ] 涉及数据流/API → 更新 `API_REFERENCE.md` 或 `FLOW.md`
+   - [ ] 提交并推送（`git add . && git commit && git push`，除非明确说"只提交不推送"）
+
+## 规则 N：修改后必须验证，验证后更新文档，提交时一起推送
+
+所有代码修改完成后必须执行以下流程，**不能跳过**：
+
+### 1. 设计验证方式
+
+对每次修改，先问自己：
+- **语法检查需要吗？** → 跑 `python -m py_compile bridge_cards.py bridge_logic.py bridge_dist.py bridge_auto.py bridge_ui_config.py bridge_ui_core.py bridge_ui_step4.py bridge_ui_dialogs.py bridge_probability.py`（全部 9 个 .py 文件）
+- **纯函数逻辑能临时脚本验证吗？**（cards / logic / dist / auto）→ 写一个临时脚本（项目根目录，用完即删）import 模块调用核心函数跑通
+- **静态检查需要吗？** → 对 mixin 切分或改动，用规则 M 里的 AST 扫描脚本检查缺失 import
+- **运行时手动验证需要吗？** → 打开 GUI，逐个触发受影响的入口点（如 `_open_auto_calc_dialog`、样例弹窗、保存/加载等）
+
+### 2. 执行验证
+
+能自动跑的先自动跑。跑完再决定是否需要手动验证。
+
+如果需要手动验证，**必须在回复中明确告诉开发者手动验证的步骤**，例如：
+> "请打开 GUI → Step3 勾 G1:[K] G2:[Q] → 进入花色打法配置 → 确认 S 区 `sl` 输入框在 `/` 和 `F:` 之间显示正确"
+
+### 3. 更新文档（如需要）
+
+修改涉及以下内容时，同步更新：
+- 新增/修改了底层模块的函数签名或行为 → 更新 `API_REFERENCE.md`
+- 修改了数据流或交互流程 → 更新 `FLOW.md`
+- 新增了规则或踩了新坑 → 更新本文件（MAINTAINING.md）的规则和已知坑部分
+
+### 4. 提交并推送
+
+验证通过后直接执行 `git add . && git commit && git push`。除非开发者明确说"只提交不推送"，否则提交后**一律**推送。
+
+commit message 格式：`fix: 描述` / `feat: 描述` / `refactor: 描述` / `docs: 描述`
+
+### 例外
+
+紧急热修复（如 GitHub issue 阻塞他人）可先推送再补验证说明，但必须在 commit message 或后续回复中注明验证状态。
 
 ## 已知坑
 
