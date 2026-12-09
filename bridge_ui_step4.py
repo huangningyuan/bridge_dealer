@@ -678,20 +678,21 @@ class BridgeAppStep4:
     def _open_suit_dialog(self, suit_idx, shape_N, on_saved=None, target_mask=None):
         suit = suit_idx
         suit_len_N = shape_N[suit]
-        if suit_len_N <= 0:
-            messagebox.showinfo("提示", f"{SUITS[suit]} 北家 0 张，跳过")
-            return
 
         focus_honors, suit_groups = self._get_suit_group_info(suit)
 
         win = tk.Toplevel(self.root)
-        win.title(f"{SUITS[suit]} 花色打法配置 — 北 {suit_len_N} 张")
+        zero_tag = "  北 0 张（该花色必然全输）" if suit_len_N <= 0 else ""
+        win.title(f"{SUITS[suit]} 花色打法配置 — 北 {suit_len_N} 张{zero_tag}")
         win.transient(self.root)
 
         top = ttk.Frame(win, padding=4)
         top.pack(fill='x')
 
-        if suit_groups:
+        if suit_len_N <= 0:
+            ttk.Label(top, text=f"⚠ 北家 0 张 — 请配置该花色打法（如安全打法/必然输墩数）",
+                      foreground='#a00', font=("", 9, "bold")).pack(side='left')
+        elif suit_groups:
             ttk.Label(top, text=f"Step 3 涉及 {len(suit_groups)} 组:", foreground='#006',
                       font=("", 9, "bold")).pack(side='left')
             for gi, g_mh, g_av in suit_groups:
@@ -705,7 +706,12 @@ class BridgeAppStep4:
             ttk.Label(top, text="Step 3 无约束 → 北家该花色大牌视为小牌，打法覆盖所有分布",
                       foreground='#b45309', font=("", 9, "bold")).pack(side='left')
 
-        if suit_groups:
+        s_in_S = sum(1 for c in self.excluded if suit_of(c) == suit)
+        suit_out = 13 - s_in_S - suit_len_N
+        patterns = None
+        mask_by_honor = defaultdict(set)
+
+        if suit_len_N > 0 and suit_groups:
             va = self._validate_all()
             if va is None:
                 win.destroy()
@@ -723,49 +729,38 @@ class BridgeAppStep4:
                 messagebox.showerror("错误", f"枚举失败: {e}")
                 win.destroy()
                 return
-            if not results:
-                messagebox.showinfo("提示", "整手牌枚举无可用结果")
-                win.destroy()
-                return
-            from collections import defaultdict
-            agg = defaultdict(int)
-            mask_by_honor = defaultdict(set)
-            for cards_fs, w in results:
-                my_honor = frozenset(
-                    c for c in cards_fs
-                    if suit_of(c) == suit and rank_of(c) in HONOR_RANKS
-                    and c in focus_honors
-                )
-                mask = 0
-                for gi, g in enumerate(groups):
-                    mh = g.get('must_have', frozenset())
-                    av = g.get('avoid', frozenset())
-                    if mh.issubset(cards_fs) and av.isdisjoint(cards_fs):
-                        mask |= (1 << gi)
-                agg[my_honor] += w
-                mask_by_honor[my_honor].add(mask)
-            if not agg:
-                messagebox.showinfo("提示", f"{SUITS[suit]} 聚焦枚举无可用结果")
-                win.destroy()
-                return
-            s_in_S = sum(1 for c in self.excluded if suit_of(c) == suit)
-            suit_out = 13 - s_in_S - suit_len_N
-            patterns = []
-            for honor_set, fw in agg.items():
-                hp = HonorPattern(
-                    suit=suit, honor_set=honor_set,
-                    honor_hcp=sum(hcp_of(c) for c in honor_set),
-                    suit_len_N=suit_len_N, suit_out=suit_out,
-                    lead_in_p=compute_lead_in_probability(self.excluded, suit, suit_len_N),
-                    fill_weight=fw, excluded_S=self.excluded, hit_mask=0,
-                )
-                hp.hit_mask = max(mask_by_honor.get(honor_set, {0}))
-                patterns.append(hp)
-            patterns.sort(key=lambda h: -h.fill_weight)
-        else:
-            s_in_S = sum(1 for c in self.excluded if suit_of(c) == suit)
+            if results:
+                agg = defaultdict(int)
+                for cards_fs, w in results:
+                    my_honor = frozenset(
+                        c for c in cards_fs
+                        if suit_of(c) == suit and rank_of(c) in HONOR_RANKS
+                        and c in focus_honors
+                    )
+                    mask = 0
+                    for gi, g in enumerate(groups):
+                        mh = g.get('must_have', frozenset())
+                        av = g.get('avoid', frozenset())
+                        if mh.issubset(cards_fs) and av.isdisjoint(cards_fs):
+                            mask |= (1 << gi)
+                    agg[my_honor] += w
+                    mask_by_honor[my_honor].add(mask)
+                if agg:
+                    patterns = []
+                    for honor_set, fw in agg.items():
+                        hp = HonorPattern(
+                            suit=suit, honor_set=honor_set,
+                            honor_hcp=sum(hcp_of(c) for c in honor_set),
+                            suit_len_N=suit_len_N, suit_out=suit_out,
+                            lead_in_p=compute_lead_in_probability(self.excluded, suit, suit_len_N),
+                            fill_weight=fw, excluded_S=self.excluded, hit_mask=0,
+                        )
+                        hp.hit_mask = max(mask_by_honor.get(honor_set, {0}))
+                        patterns.append(hp)
+                    patterns.sort(key=lambda h: -h.fill_weight)
+
+        if patterns is None:
             pool_size = 13 - s_in_S
-            suit_out = pool_size - suit_len_N
             fw = comb(pool_size, suit_len_N)
             patterns = [HonorPattern(
                 suit=suit, honor_set=frozenset(), honor_hcp=0,
@@ -1283,9 +1278,6 @@ class BridgeAppStep4:
             suit_len = shape_N[s]
             focus_honors, suit_groups = self._get_suit_group_info(s)
             n_vars_by_suit.append(len(suit_groups))
-            if suit_len <= 0:
-                four_suit_patterns.append([])
-                continue
             hps = self._enumerate_suit_honor_patterns(
                 s, suit_len, step3_groups, focus_honors,
                 shape_min_v, shape_max_v, hcp_lo, hcp_hi,
