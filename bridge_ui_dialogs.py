@@ -447,6 +447,11 @@ class BridgeAppDialogs:
 
             if root and not root.get('is_leaf'):
                 frame.config(text=f"组合 #{ei+1}  权重={tot_w:,.0f}  最优成功率={root['node_rate']*100:.2f}%")
+            elif root and root.get('is_leaf'):
+                if root.get('success'):
+                    frame.config(text=f"组合 #{ei+1}  权重={tot_w:,.0f}  最优成功率=100.00% (所有花色自动成功)")
+                else:
+                    frame.config(text=f"组合 #{ei+1}  权重={tot_w:,.0f}  最优成功率=0.00%")
             else:
                 frame.config(text=f"组合 #{ei+1}  权重={tot_w:,.0f}  无可行打法")
 
