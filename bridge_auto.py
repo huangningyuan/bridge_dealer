@@ -98,6 +98,8 @@ def joint_hcp_probability(must_west, must_east, free_cards,
         s = 26 - total_h
 
     if west_hcp is None and east_hcp is None:
+        if not must_west and not must_east:
+            return 1.0
         num = comb(s, west_total - must_w_count) if 0 <= west_total - must_w_count <= s else 0
         den = comb(26, west_total)
         return num / den if den > 0 else 0.0
