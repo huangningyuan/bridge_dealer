@@ -1,5 +1,6 @@
 import copy
 import tkinter as tk
+from collections import defaultdict
 from math import comb
 from tkinter import ttk, messagebox
 
