@@ -732,10 +732,14 @@ def _cross_combine_direct(all_results, play_patterns_by_suit,
         hs_list = []
         sl_list = []
         for s in range(4):
-            hs = frozenset(
-                c for c in cards_fs
-                if suit_of(c) == s and rank_of(c) in HONOR_RANKS
-            )
+            fh = suit_focus_honors[s]
+            if fh:
+                hs = frozenset(
+                    c for c in cards_fs
+                    if suit_of(c) == s and rank_of(c) in HONOR_RANKS and c in fh
+                )
+            else:
+                hs = frozenset()
             sl = sum(1 for c in cards_fs if suit_of(c) == s)
             hs_list.append(hs)
             sl_list.append(sl)
