@@ -899,16 +899,19 @@ class BridgeAppStep4:
                 sf_entry_fl = ttk.Entry(row, textvariable=fl_var, width=2)
 
                 def _show_sf(on):
-                    for w in (sf_label_s, sf_entry_st, sf_label_slash1,
-                              sf_label_f, sf_entry_ft, sf_label_slash2, sf_entry_fl):
-                        if on:
-                            w.pack(side='left')
-                        else:
-                            w.pack_forget()
                     if on:
+                        sf_label_s.pack(side='left')
+                        sf_entry_st.pack(side='left')
+                        sf_label_slash1.pack(side='left')
                         sf_entry_sl.pack(side='left', padx=(0, 4))
+                        sf_label_f.pack(side='left')
+                        sf_entry_ft.pack(side='left')
+                        sf_label_slash2.pack(side='left')
+                        sf_entry_fl.pack(side='left')
                     else:
-                        sf_entry_sl.pack_forget()
+                        for w in (sf_label_s, sf_entry_st, sf_label_slash1, sf_entry_sl,
+                                  sf_label_f, sf_entry_ft, sf_label_slash2, sf_entry_fl):
+                            w.pack_forget()
                 _show_sf(True)
                 multi_var.trace_add('write', lambda *_: _show_sf(not multi_var.get()))
 
