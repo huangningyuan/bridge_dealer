@@ -944,11 +944,16 @@ class BridgeAppDialogs:
         if results:
             agg = defaultdict(int)
             mask_by_honor = defaultdict(set)
+            all_h_by_key = {}
             for cards_fs, w in results:
                 my_honor = frozenset(
                     c for c in cards_fs
                     if suit_of(c) == suit and rank_of(c) in HONOR_RANKS
                     and c in focus_honors
+                )
+                my_all_h = frozenset(
+                    c for c in cards_fs
+                    if suit_of(c) == suit and rank_of(c) in HONOR_RANKS
                 )
                 mask = 0
                 for gi, g in enumerate(step3_groups):
@@ -957,6 +962,8 @@ class BridgeAppDialogs:
                         mask |= (1 << gi)
                 agg[my_honor] += w
                 mask_by_honor[my_honor].add(mask)
+                if my_honor not in all_h_by_key:
+                    all_h_by_key[my_honor] = my_all_h
             if agg:
                 s_in_S = sum(1 for c in self.excluded if suit_of(c) == suit)
                 suit_out = 13 - s_in_S - suit_len_N
@@ -971,6 +978,7 @@ class BridgeAppDialogs:
                         hit_mask=max(mask_by_honor.get(honor_set, {0})),
                         west_hcp_target=west_hcp,
                         mask_set=frozenset(mask_by_honor.get(honor_set, {0})),
+                        all_honors=all_h_by_key.get(honor_set, honor_set),
                     )
                     patterns.append(hp)
                 patterns.sort(key=lambda h: -h.fill_weight)
@@ -1010,11 +1018,11 @@ class BridgeAppDialogs:
         tab_self.columnconfigure(0, weight=1)
         tab_self.rowconfigure(2, weight=1)
 
-        ttk.Label(tab_self, text=f"{SUITS[suit]} 北家(N): {format_suit_display(hp.honor_set, suit, hp.suit_len_N, hp.honor_set)}",
+        ttk.Label(tab_self, text=f"{SUITS[suit]} 北家(N): {format_suit_display(hp.all_honors, suit, hp.suit_len_N, hp.all_honors)}",
                   font=("", 10, "bold"), foreground='#006').grid(row=0, column=0, columnspan=6, sticky='w')
         s_in_S = sum(1 for c in hp.excluded_S if suit_of(c) == suit)
-        w_pool = [c for c in range(13) if card_id(suit, c) not in hp.excluded_S and card_id(suit, c) not in hp.honor_set]
-        w_pool_honors = [card_id(suit, r) for r in HONOR_RANKS if card_id(suit, r) not in hp.excluded_S and card_id(suit, r) not in hp.honor_set]
+        w_pool = [c for c in range(13) if card_id(suit, c) not in hp.excluded_S and card_id(suit, c) not in hp.all_honors]
+        w_pool_honors = [card_id(suit, r) for r in HONOR_RANKS if card_id(suit, r) not in hp.excluded_S and card_id(suit, r) not in hp.all_honors]
         ttk.Label(tab_self, text=f"庄家(S): {s_in_S}张  西家池(W+E分): {len(w_pool)}张  其中大牌: {' '.join(card_text(c) for c in w_pool_honors) if w_pool_honors else '无'}",
                   foreground='#666').grid(row=1, column=0, columnspan=6, sticky='w', pady=(0, 6))
 

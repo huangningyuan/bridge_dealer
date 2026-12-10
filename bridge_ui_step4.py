@@ -732,11 +732,16 @@ class BridgeAppStep4:
                 return
             if results:
                 agg = defaultdict(int)
+                all_h_by_key = {}
                 for cards_fs, w in results:
                     my_honor = frozenset(
                         c for c in cards_fs
                         if suit_of(c) == suit and rank_of(c) in HONOR_RANKS
                         and c in focus_honors
+                    )
+                    my_all_h = frozenset(
+                        c for c in cards_fs
+                        if suit_of(c) == suit and rank_of(c) in HONOR_RANKS
                     )
                     mask = 0
                     for gi, g in enumerate(groups):
@@ -746,6 +751,8 @@ class BridgeAppStep4:
                             mask |= (1 << gi)
                     agg[my_honor] += w
                     mask_by_honor[my_honor].add(mask)
+                    if my_honor not in all_h_by_key:
+                        all_h_by_key[my_honor] = my_all_h
                 if agg:
                     patterns = []
                     for honor_set, fw in agg.items():
@@ -755,6 +762,7 @@ class BridgeAppStep4:
                             suit_len_N=suit_len_N, suit_out=suit_out,
                             lead_in_p=compute_lead_in_probability(self.excluded, suit, suit_len_N),
                             fill_weight=fw, excluded_S=self.excluded, hit_mask=0,
+                            all_honors=all_h_by_key.get(honor_set, honor_set),
                         )
                         hp.hit_mask = max(mask_by_honor.get(honor_set, {0}))
                         patterns.append(hp)
@@ -834,7 +842,7 @@ class BridgeAppStep4:
                 ttk.Label(row_frame, text=hit_text, width=22, anchor='w',
                           foreground=fg_color).pack(side='left', padx=2)
 
-            display_text = format_suit_display(hp.honor_set, suit, hp.suit_len_N, focus_honors)
+            display_text = format_suit_display(hp.all_honors, suit, hp.suit_len_N, hp.all_honors)
             tk.Label(row_frame, text=display_text, fg=SUIT_COLORS[suit],
                      font=("Consolas", 20, "bold")).pack(side='left', padx=(4, 8))
             ttk.Label(row_frame, text=str(hp.fill_weight), width=6, anchor='e').pack(side='left', padx=4)
@@ -1149,7 +1157,8 @@ class BridgeAppStep4:
         mine_line.pack(fill='x', pady=(0, 6))
         ttk.Label(mine_line, text=f"我方 {SUITS[suit]}:", font=("", 11, "bold"),
                   foreground='#c00').pack(side='left')
-        mine_display = format_suit_display(mine_in_suit, suit, len(mine_in_suit), frozenset())
+        mine_honors = frozenset(c for c in mine_in_suit if rank_of(c) in HONOR_RANKS)
+        mine_display = format_suit_display(mine_in_suit, suit, len(mine_in_suit), mine_honors)
         tk.Label(mine_line, text=mine_display, fg=SUIT_COLORS[suit],
                  font=("Consolas", 22, "bold")).pack(side='left', padx=(6, 0))
 

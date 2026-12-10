@@ -225,11 +225,11 @@ class HonorPattern:
     __slots__ = ('suit', 'honor_set', 'honor_hcp', 'suit_len_N',
                  'suit_out', 'lead_in_p', 'fill_weight', 'label',
                  'excluded_S', 'hit_mask', 'west_hcp_target', 'outside_hcp',
-                 'mask_set')
+                 'mask_set', 'all_honors')
 
     def __init__(self, suit, honor_set, honor_hcp, suit_len_N,
                  suit_out, lead_in_p, fill_weight, excluded_S=frozenset(),
-                 hit_mask=0, west_hcp_target=None, mask_set=None):
+                 hit_mask=0, west_hcp_target=None, mask_set=None, all_honors=None):
         self.suit = suit
         self.honor_set = honor_set
         self.honor_hcp = honor_hcp
@@ -242,6 +242,7 @@ class HonorPattern:
         self.west_hcp_target = west_hcp_target
         self.outside_hcp = compute_outside_hcp(excluded_S)
         self.mask_set = mask_set if mask_set is not None else frozenset({hit_mask})
+        self.all_honors = all_honors if all_honors is not None else honor_set
         self.label = self._make_label()
 
     def _make_label(self):
@@ -249,7 +250,7 @@ class HonorPattern:
         return f"{SUITS[self.suit]} [{self.suit_len_N}] {' '.join(honors)}"
 
     def is_in_west_pool(self, cid):
-        return cid not in self.excluded_S and cid not in self.honor_set
+        return cid not in self.excluded_S and cid not in self.all_honors
 
 
 def enumerate_north_honor_patterns(excluded_S, suit, suit_len_N,
@@ -582,7 +583,7 @@ def _make_default_play_pattern(hp):
     south_suit = [c for c in hp.excluded_S if suit_of(c) == hp.suit]
     south_len = len(south_suit)
     combined_ranks = set()
-    for c in hp.honor_set:
+    for c in hp.all_honors:
         r = rank_of(c)
         if r < 5:
             combined_ranks.add(r)
@@ -724,7 +725,7 @@ def _cross_combine_direct(all_results, play_patterns_by_suit,
             suit_focus_honors[s] = suit_focus_honors[s] | frozenset({cid})
 
     from collections import defaultdict
-    honor_weight = defaultdict(float)
+    honor_weight = defaultdict(lambda: {'w': 0, 'sample': None})
     for cards_fs, w in all_results:
         if w <= 0: continue
         mask = 0
@@ -747,13 +748,21 @@ def _cross_combine_direct(all_results, play_patterns_by_suit,
             hs_list.append(hs)
             sl_list.append(sl)
         key = (mask, tuple(hs_list), tuple(sl_list))
-        honor_weight[key] += w
+        honor_weight[key]['w'] += w
+        if honor_weight[key]['sample'] is None:
+            honor_weight[key]['sample'] = cards_fs
 
     all_scenarios = []
     mask_trees = defaultdict(list)
-    for (mask, hs_tuple, sl_tuple), tot_w in honor_weight.items():
+    for (mask, hs_tuple, sl_tuple), entry in honor_weight.items():
+        tot_w = entry['w']
+        sample_cards = entry['sample']
         hps = []
         for s in range(4):
+            all_h = frozenset(
+                c for c in sample_cards
+                if suit_of(c) == s and rank_of(c) in HONOR_RANKS
+            )
             hp = HonorPattern(
                 suit=s, honor_set=hs_tuple[s],
                 honor_hcp=sum(hcp_of(c) for c in hs_tuple[s]),
@@ -764,6 +773,7 @@ def _cross_combine_direct(all_results, play_patterns_by_suit,
                 fill_weight=1, excluded_S=excluded_S,
                 hit_mask=mask, mask_set=frozenset({mask}),
                 west_hcp_target=west_hcp_target,
+                all_honors=all_h,
             )
             hps.append(hp)
 
